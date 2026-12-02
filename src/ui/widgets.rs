@@ -2902,14 +2902,28 @@ pub fn card(
         playing,
     } = cover;
     let palette = app.palette;
-    const PAD: f32 = 12.0;
-    const TITLE_GAP: f32 = 10.0;
+    // The phone's cards are Spotify's: the cover at the card's edge, sized
+    // to the screen, with no hover background around it.
+    let phone = super::phone::enabled();
+    let (pad, title_gap, bottom_pad) = if phone {
+        (0.0, 8.0, 4.0)
+    } else {
+        (12.0, 10.0, 8.0)
+    };
     const SUBTITLE_GAP: f32 = 2.0;
-    const BOTTOM_PAD: f32 = 8.0;
-    let image_size = CARD_ART;
+    let image_size = if phone {
+        phone_card_art(ui.ctx())
+    } else {
+        CARD_ART
+    };
+    let card_width = image_size + 2.0 * pad;
     let text_width = image_size;
-    let title_font = theme::semibold(14.0);
-    let subtitle_font = theme::regular(12.5);
+    let title_font = if phone {
+        theme::medium(13.5)
+    } else {
+        theme::semibold(14.0)
+    };
+    let subtitle_font = theme::regular(if phone { 13.0 } else { 12.5 });
     // Every card reserves the title row and two subtitle rows, whatever its
     // own subtitle needs: a two-line subtitle then sits inside the hover
     // background, and a shelf that mixes one- and two-line subtitles keeps
@@ -2921,8 +2935,8 @@ pub fn card(
         )
     });
     let height =
-        PAD + image_size + TITLE_GAP + title_row + SUBTITLE_GAP + 2.0 * subtitle_row + BOTTOM_PAD;
-    let (rect, response) = ui.allocate_exact_size(vec2(CARD_WIDTH, height), Sense::click());
+        pad + image_size + title_gap + title_row + SUBTITLE_GAP + 2.0 * subtitle_row + bottom_pad;
+    let (rect, response) = ui.allocate_exact_size(vec2(card_width, height), Sense::click());
     response.widget_info(|| {
         egui::WidgetInfo::labeled(
             egui::WidgetType::Button,
@@ -2936,7 +2950,7 @@ pub fn card(
     let mut play = false;
     if ui.is_rect_visible(rect) {
         let hovered = ui.rect_contains_pointer(rect);
-        if hovered {
+        if hovered && !phone {
             ui.painter().rect_filled(
                 rect,
                 CornerRadius::same(theme::RADIUS),
@@ -2945,7 +2959,7 @@ pub fn card(
                     .gamma_multiply(if palette.dark { 0.8 } else { 1.0 }),
             );
         }
-        let image_rect = Rect::from_min_size(rect.min + vec2(PAD, PAD), Vec2::splat(image_size));
+        let image_rect = Rect::from_min_size(rect.min + vec2(pad, pad), Vec2::splat(image_size));
         let radius = if circular { image_size / 2.0 } else { 6.0 };
         paint_shadow(ui, &palette, image_rect, radius);
         paint_cover(
@@ -2957,10 +2971,10 @@ pub fn card(
             if circular { Icon::User } else { Icon::Music },
             Some(app.backend.art()),
         );
-        let text_left = rect.left() + PAD;
+        let text_left = rect.left() + pad;
         let title_galley = ellipsized(ui, title, title_font, palette.text, text_width, 1);
         let title_rect = Rect::from_min_size(
-            pos2(text_left, image_rect.bottom() + TITLE_GAP),
+            pos2(text_left, image_rect.bottom() + title_gap),
             vec2(text_width, title_row),
         );
         let title_pos = match title_galley.job.halign {
@@ -3024,6 +3038,14 @@ pub fn card(
     }
 }
 
+/// The side of a phone card's cover: as Spotify sizes it, two and a bit
+/// covers across the screen.
+pub(crate) fn phone_card_art(ctx: &egui::Context) -> f32 {
+    ((ctx.content_rect().width() - super::phone::PAGE_PADDING) / 2.4)
+        .round()
+        .max(100.0)
+}
+
 /// A horizontal shelf of cards with a title.
 pub fn shelf(
     ui: &mut Ui,
@@ -3032,7 +3054,7 @@ pub fn shelf(
     title: &str,
     add_contents: impl FnOnce(&mut Ui),
 ) {
-    ui.add_space(8.0);
+    ui.add_space(if super::phone::enabled() { 16.0 } else { 8.0 });
     theme::section_title(ui, palette, title);
     shelf_cards(ui, id, add_contents);
 }
@@ -3053,14 +3075,15 @@ pub fn linked_shelf(
 }
 
 fn shelf_cards(ui: &mut Ui, id: &str, add_contents: impl FnOnce(&mut Ui)) {
-    ui.add_space(4.0);
+    let phone = super::phone::enabled();
+    ui.add_space(if phone { 12.0 } else { 4.0 });
     crate::autoscroll::show(
         ui,
         egui::ScrollArea::horizontal().id_salt(id),
         egui::Vec2b::new(true, false),
         |ui| {
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = CARD_GAP / 2.0;
+                ui.spacing_mut().item_spacing.x = if phone { 16.0 } else { CARD_GAP / 2.0 };
                 add_contents(ui);
             });
         },

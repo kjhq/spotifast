@@ -62,6 +62,25 @@ impl Palette {
         }
     }
 
+    /// The phone's dark colours: Spotify's Android app's neutral greys, so
+    /// the phone layout reads as that app does.
+    pub fn phone_dark() -> Self {
+        Self {
+            window: Color32::from_rgb(0x12, 0x12, 0x12),
+            panel: Color32::from_rgb(0x12, 0x12, 0x12),
+            surface: Color32::from_rgb(0x2a, 0x2a, 0x2a),
+            surface_hover: Color32::from_rgb(0x33, 0x33, 0x33),
+            surface_active: Color32::from_rgb(0x3e, 0x3e, 0x3e),
+            outline: Color32::from_rgb(0x33, 0x33, 0x33),
+            text: Color32::WHITE,
+            secondary: Color32::from_rgb(0xb3, 0xb3, 0xb3),
+            dim: Color32::from_rgb(0x72, 0x72, 0x72),
+            on_accent: Color32::BLACK,
+            overlay: Color32::from_rgb(0x28, 0x28, 0x28),
+            ..Self::dark()
+        }
+    }
+
     pub fn light() -> Self {
         Self {
             dark: false,
@@ -1020,7 +1039,13 @@ pub fn link(
 }
 
 pub fn section_title(ui: &mut egui::Ui, palette: &Palette, label: &str) -> Response {
-    text(ui, label, bold(17.0), palette.text)
+    // Spotify's phone app heads its shelves larger.
+    let size = if crate::ui::phone::enabled() {
+        20.0
+    } else {
+        17.0
+    };
+    text(ui, label, bold(size), palette.text)
 }
 
 pub fn subtle(ui: &mut egui::Ui, palette: &Palette, label: &str) -> Response {

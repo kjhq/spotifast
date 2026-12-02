@@ -5967,7 +5967,9 @@ impl App {
         }
         let dark = ctx.theme() == egui::Theme::Dark;
         let palette = self.custom_palette(dark).unwrap_or_else(|| {
-            if dark {
+            if dark && crate::ui::phone::enabled() {
+                Palette::phone_dark()
+            } else if dark {
                 Palette::dark()
             } else {
                 Palette::light()

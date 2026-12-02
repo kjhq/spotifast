@@ -206,10 +206,12 @@ fn quick_access(app: &mut App, ui: &mut egui::Ui) {
     let columns = ((available / 300.0).floor() as usize).clamp(2, 4);
     // Spotify's phone tiles: shorter, with a name that may take two lines.
     let phone = super::phone::enabled();
-    let tile_height = if phone { 56.0 } else { TILE_HEIGHT };
+    let tile_height = if phone { 48.0 } else { TILE_HEIGHT };
     let gap = if phone { 8.0 } else { 10.0 };
     let tile_width = (available - gap * (columns as f32 - 1.0)) / columns as f32;
     let rows = tiles.len().div_ceil(columns);
+    let row_gap = ui.spacing().item_spacing.y;
+    ui.spacing_mut().item_spacing.y = gap;
     for row in 0..rows {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = gap;
@@ -235,24 +237,26 @@ fn quick_access(app: &mut App, ui: &mut egui::Ui) {
                     } else {
                         palette.surface
                     };
-                    ui.painter().rect_filled(rect, CornerRadius::same(6), fill);
+                    let radius = if phone { 4.0 } else { 6.0 };
+                    ui.painter()
+                        .rect_filled(rect, CornerRadius::same(radius as u8), fill);
                     let cover = Rect::from_min_size(rect.min, Vec2::splat(tile_height));
                     if *liked {
-                        super::sidebar::liked_cover(ui, cover, 6.0);
+                        super::sidebar::liked_cover(ui, cover, radius);
                     } else {
                         widgets::paint_cover(
                             ui,
                             &palette,
                             image.as_deref(),
                             cover,
-                            6.0,
+                            radius,
                             Icon::Music,
                             Some(app.backend.art()),
                         );
                     }
                     let play_room = if hovered && uri.is_some() { 52.0 } else { 12.0 };
                     let text_rect = Rect::from_min_max(
-                        pos2(cover.right() + 12.0, rect.top()),
+                        pos2(cover.right() + if phone { 8.0 } else { 12.0 }, rect.top()),
                         pos2(rect.right() - play_room, rect.bottom()),
                     );
                     if phone {
@@ -339,6 +343,7 @@ fn quick_access(app: &mut App, ui: &mut egui::Ui) {
             }
         });
     }
+    ui.spacing_mut().item_spacing.y = row_gap;
 }
 
 /// A phone tile's name: up to two lines, centred on the tile, ending in an

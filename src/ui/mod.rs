@@ -345,7 +345,12 @@ pub(crate) fn page_panel(app: &mut App, ui: &mut egui::Ui, phone: bool) {
                 if app.album_pages.get(id).is_some_and(|page| page.prerelease.is_some()));
             // Countdown pages own their hero gradient. The generic artwork wash
             // otherwise leaves an unrelated color band behind the search bar.
-            if !countdown && let Some((top, bottom)) = header_wash(&palette, overview, tint) {
+            // Spotify's phone app keeps its tab pages plain.
+            let plain = phone && overview;
+            if !countdown
+                && !plain
+                && let Some((top, bottom)) = header_wash(&palette, overview, tint)
+            {
                 widgets::paint_vertical_gradient(ui, header_rect(rect, scrolled), top, bottom);
             }
             ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
@@ -415,6 +420,11 @@ pub(crate) fn page_panel(app: &mut App, ui: &mut egui::Ui, phone: bool) {
                             Page::Queue => queue::page(app, ui),
                             Page::Settings => settings::show(app, ui),
                             Page::Library => sidebar::library_page(app, ui),
+                        }
+                        // The phone's tabs and mini player float over the
+                        // page's foot; its end scrolls clear of them.
+                        if phone {
+                            ui.add_space(phone::bottom_height(app));
                         }
                     });
                 if app.dialog.is_none() && !app.show_devices {

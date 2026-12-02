@@ -18,10 +18,13 @@ use super::widgets;
 /// The page's side margins: a phone has less room to give than a window.
 pub(crate) const PAGE_PADDING: f32 = 16.0;
 /// The tab bar's height.
-const TABS_HEIGHT: f32 = 60.0;
-/// The mini player's card, and the gap around it.
+const TABS_HEIGHT: f32 = 52.0;
+/// The mini player's card, its side margins, and the gap above the tabs.
 const MINI_HEIGHT: f32 = 56.0;
-const MINI_GAP: f32 = 6.0;
+const MINI_SIDE: f32 = 8.0;
+const MINI_GAP: f32 = 8.0;
+/// How far above the mini player the page starts fading to black.
+const FADE_LEAD: f32 = 48.0;
 /// The top bar of a page that is not a tab's own: a back button.
 const TOP_BAR_HEIGHT: f32 = 48.0;
 
@@ -41,7 +44,7 @@ pub(crate) fn bottom_height(app: &App) -> f32 {
         return 0.0;
     }
     let mini = if app.now_playing().is_some() {
-        MINI_HEIGHT + 2.0 * MINI_GAP
+        MINI_HEIGHT + MINI_GAP
     } else {
         0.0
     };
@@ -61,11 +64,67 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
         }
         app.actions.push(Action::SetPhonePlayer(false));
     }
-    tabs(app, ui);
-    if let Some(now) = &now {
-        mini_player(app, ui, now);
-    }
+    let screen = ui.max_rect();
     super::page_panel(app, ui, true);
+    bottom_bar(app, ui.ctx(), screen, now.as_ref());
+}
+
+/// The tabs, and the mini player above them, float over the foot of the
+/// page, which fades to black under them, as in Spotify's app. The page
+/// leaves [`bottom_height`] free at its end to scroll clear of them.
+fn bottom_bar(app: &mut App, ctx: &egui::Context, screen: Rect, now: Option<&NowPlaying>) {
+    let palette = app.palette;
+    let tabs_rect = Rect::from_min_max(
+        pos2(screen.left(), screen.bottom() - TABS_HEIGHT),
+        screen.max,
+    );
+    let mini = now.map(|_| {
+        Rect::from_min_max(
+            pos2(
+                screen.left() + MINI_SIDE,
+                tabs_rect.top() - MINI_GAP - MINI_HEIGHT,
+            ),
+            pos2(screen.right() - MINI_SIDE, tabs_rect.top() - MINI_GAP),
+        )
+    });
+    let top = mini.map_or(tabs_rect.top(), |mini| mini.top());
+    let shade = |share: f32| {
+        if palette.dark {
+            Color32::from_black_alpha((share * 255.0) as u8)
+        } else {
+            palette.window.gamma_multiply(share)
+        }
+    };
+    // The fade above the bar takes no taps: the page under it still does.
+    let lead = Rect::from_min_max(
+        pos2(screen.left(), top - FADE_LEAD),
+        pos2(screen.right(), top),
+    );
+    egui::Area::new(Id::new("phone-bottom-fade"))
+        .order(egui::Order::Middle)
+        .fixed_pos(lead.min)
+        .interactable(false)
+        .show(ctx, |ui| {
+            widgets::paint_vertical_gradient(ui, lead, shade(0.0), shade(0.6));
+        });
+    egui::Area::new(Id::new("phone-bottom-bar"))
+        .order(egui::Order::Middle)
+        .fixed_pos(pos2(screen.left(), top))
+        .show(ctx, |ui| {
+            let bar = Rect::from_min_max(pos2(screen.left(), top), screen.max);
+            ui.expand_to_include_rect(bar);
+            widgets::paint_vertical_gradient(
+                ui,
+                Rect::from_min_max(bar.min, pos2(bar.right(), tabs_rect.top())),
+                shade(0.6),
+                shade(0.9),
+            );
+            widgets::paint_vertical_gradient(ui, tabs_rect, shade(0.9), shade(1.0));
+            if let (Some(now), Some(mini)) = (now, mini) {
+                mini_player(app, ui, now, mini);
+            }
+            tabs(app, ui, tabs_rect);
+        });
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -73,6 +132,7 @@ enum Tab {
     Home,
     Search,
     Library,
+    Create,
 }
 
 /// The tab a page belongs to, lit in the tab bar.
@@ -85,71 +145,66 @@ fn tab_of(page: &Page) -> Option<Tab> {
     }
 }
 
-fn tabs(app: &mut App, ui: &mut egui::Ui) {
+fn tabs(app: &mut App, ui: &mut egui::Ui, rect: Rect) {
     let palette = app.palette;
-    egui::Panel::bottom("phone-tabs")
-        .exact_size(TABS_HEIGHT)
-        .resizable(false)
-        .show_separator_line(false)
-        .frame(Frame::new().fill(palette.window))
-        .show(ui, |ui| {
-            let rect = ui.max_rect();
-            let current = tab_of(app.page());
-            let tabs = [
-                (Tab::Home, Icon::House, gettext(app.locale, "Home")),
-                (Tab::Search, Icon::Search, gettext(app.locale, "Search")),
-                (
-                    Tab::Library,
-                    Icon::Library,
-                    gettext(app.locale, "Your Library"),
-                ),
-            ];
-            let width = rect.width() / tabs.len() as f32;
-            for (index, (tab, icon, label)) in tabs.into_iter().enumerate() {
-                let cell = Rect::from_min_size(
-                    pos2(rect.left() + index as f32 * width, rect.top()),
-                    vec2(width, rect.height()),
-                );
-                let response = ui.interact(cell, Id::new(("phone-tab", index)), Sense::click());
-                response.widget_info(|| {
-                    egui::WidgetInfo::selected(
-                        egui::WidgetType::Button,
-                        true,
-                        current == Some(tab),
-                        label.as_ref(),
-                    )
-                });
-                let colour = if current == Some(tab) {
-                    palette.text
-                } else {
-                    palette.secondary
-                };
-                theme::paint_icon(
-                    ui,
-                    icon,
-                    Rect::from_center_size(
-                        pos2(cell.center().x, cell.top() + 21.0),
-                        vec2(26.0, 26.0),
-                    ),
-                    24.0,
-                    colour,
-                );
-                ui.painter().text(
-                    pos2(cell.center().x, cell.top() + 44.0),
-                    Align2::CENTER_CENTER,
-                    label.as_ref(),
-                    theme::medium(11.0),
-                    colour,
-                );
-                if response.clicked() {
-                    app.actions.push(match tab {
-                        Tab::Home => Action::Open(Page::Home),
-                        Tab::Search => Action::FocusSearch,
-                        Tab::Library => Action::Open(Page::Library),
-                    });
-                }
-            }
+    let current = tab_of(app.page());
+    let tabs = [
+        (Tab::Home, Icon::House, gettext(app.locale, "Home")),
+        (Tab::Search, Icon::Search, gettext(app.locale, "Search")),
+        (
+            Tab::Library,
+            Icon::Library,
+            gettext(app.locale, "Your Library"),
+        ),
+        (Tab::Create, Icon::Plus, gettext(app.locale, "Create")),
+    ];
+    let width = rect.width() / tabs.len() as f32;
+    for (index, (tab, icon, label)) in tabs.into_iter().enumerate() {
+        let cell = Rect::from_min_size(
+            pos2(rect.left() + index as f32 * width, rect.top()),
+            vec2(width, rect.height()),
+        );
+        let response = ui.interact(cell, Id::new(("phone-tab", index)), Sense::click());
+        response.widget_info(|| {
+            egui::WidgetInfo::selected(
+                egui::WidgetType::Button,
+                true,
+                current == Some(tab),
+                label.as_ref(),
+            )
         });
+        let colour = if current == Some(tab) {
+            palette.text
+        } else {
+            palette.secondary
+        };
+        theme::paint_icon(
+            ui,
+            icon,
+            Rect::from_center_size(pos2(cell.center().x, cell.top() + 17.0), vec2(26.0, 26.0)),
+            25.0,
+            colour,
+        );
+        ui.painter().text(
+            pos2(cell.center().x, cell.top() + 40.0),
+            Align2::CENTER_CENTER,
+            label.as_ref(),
+            theme::medium(10.5),
+            colour,
+        );
+        if response.clicked() {
+            app.actions.push(match tab {
+                Tab::Home => Action::Open(Page::Home),
+                Tab::Search => Action::FocusSearch,
+                Tab::Library => Action::Open(Page::Library),
+                Tab::Create => Action::ShowDialog(crate::model::Dialog::CreatePlaylist {
+                    name: String::new(),
+                    public: false,
+                    add_uris: Vec::new(),
+                }),
+            });
+        }
+    }
 }
 
 /// The colour behind the mini player and at the top of Now Playing: the
@@ -176,7 +231,7 @@ fn player_palette(palette: theme::Palette) -> theme::Palette {
     if palette.dark {
         return palette;
     }
-    let dark = theme::Palette::dark();
+    let dark = theme::Palette::phone_dark();
     if palette.accent == theme::Palette::light().accent {
         return dark;
     }
@@ -221,156 +276,128 @@ fn deep(colour: Color32) -> Color32 {
     Color32::from(egui::Rgba::from_rgb(scaled.r(), scaled.g(), scaled.b()))
 }
 
-fn mini_player(app: &mut App, ui: &mut egui::Ui, now: &NowPlaying) {
+fn mini_player(app: &mut App, ui: &mut egui::Ui, now: &NowPlaying, card: Rect) {
     let palette = app.palette;
     let fill = cover_colour(app, now);
-    let gap = MINI_GAP as i8;
-    egui::Panel::bottom("phone-mini-player")
-        .exact_size(MINI_HEIGHT + 2.0 * MINI_GAP)
-        .resizable(false)
-        .show_separator_line(false)
-        .frame(Frame::new().fill(palette.window).inner_margin(Margin {
-            left: gap + 2,
-            right: gap + 2,
-            top: gap,
-            bottom: gap,
-        }))
-        .show(ui, |ui| {
-            let card = ui.max_rect();
-            ui.painter().rect_filled(card, CornerRadius::same(8), fill);
-            // The whole card opens Now Playing; its buttons, added later,
-            // take their own taps.
-            let open = ui.interact(card, Id::new("phone-mini-player"), Sense::click());
-            open.widget_info(|| {
-                egui::WidgetInfo::labeled(
-                    egui::WidgetType::Button,
-                    true,
-                    gettext(app.locale, "Now playing"),
-                )
-            });
-            let cover = Rect::from_min_size(
-                pos2(card.left() + 8.0, card.center().y - 20.0),
-                vec2(40.0, 40.0),
-            );
-            widgets::playing_cover(
-                ui,
-                &palette,
-                app.backend.art(),
-                "phone-mini-player",
-                app.small_art(now, cover.width()),
-                cover,
-                4.0,
-            );
+    ui.painter().rect_filled(card, CornerRadius::same(6), fill);
+    // The whole card opens Now Playing; its buttons, added later,
+    // take their own taps.
+    let open = ui.interact(card, Id::new("phone-mini-player"), Sense::click());
+    open.widget_info(|| {
+        egui::WidgetInfo::labeled(
+            egui::WidgetType::Button,
+            true,
+            gettext(app.locale, "Now playing"),
+        )
+    });
+    let cover = Rect::from_min_size(
+        pos2(card.left() + 8.0, card.center().y - 20.0),
+        vec2(40.0, 40.0),
+    );
+    widgets::playing_cover(
+        ui,
+        &palette,
+        app.backend.art(),
+        "phone-mini-player",
+        app.small_art(now, cover.width()),
+        cover,
+        4.0,
+    );
 
-            // Buttons from the right: play, like, devices.
-            let mut right = card.right() - 4.0;
-            let mut slot = |width: f32| {
-                let rect =
-                    Rect::from_min_max(pos2(right - width, card.top()), pos2(right, card.bottom()));
-                right -= width;
-                rect
-            };
-            let play = slot(44.0);
-            let play_icon = if now.playing {
-                Icon::PauseFilled
-            } else {
-                Icon::PlayFilled
-            };
-            if button_in(
-                ui,
-                play,
-                play_icon,
-                24.0,
-                Color32::WHITE,
-                &gettext(app.locale, if now.playing { "Pause" } else { "Play" }),
-            )
-            .clicked()
-            {
-                app.actions.push(Action::TogglePlay);
-            }
-            if !now.is_episode {
-                let saved = app.is_saved(&now.uri).unwrap_or(false);
-                let (icon, colour) = if saved {
-                    (Icon::HeartFilled, palette.accent)
-                } else {
-                    (Icon::Heart, Color32::WHITE)
-                };
-                if button_in(
-                    ui,
-                    slot(40.0),
-                    icon,
-                    21.0,
-                    colour,
-                    &gettext(app.locale, "Save to Liked Songs"),
-                )
-                .clicked()
-                {
-                    app.actions.push(Action::ToggleSaved(now.uri.clone()));
-                }
-            }
-            let device = slot(40.0);
-            let (device_icon, device_colour) = device_look(app, now);
-            let response = button_in(
-                ui,
-                device,
-                device_icon,
-                19.0,
-                device_colour,
-                &gettext(app.locale, "Connect to a device"),
-            );
-            remember_devices_button(ui, response.rect);
-            if response.clicked() {
-                app.actions.push(Action::ToggleDevicesPopup);
-            }
+    // Buttons from the right: play, like, devices.
+    let mut right = card.right() - 4.0;
+    let mut slot = |width: f32| {
+        let rect = Rect::from_min_max(pos2(right - width, card.top()), pos2(right, card.bottom()));
+        right -= width;
+        rect
+    };
+    let play = slot(46.0);
+    let play_icon = if now.playing {
+        Icon::PauseFilled
+    } else {
+        Icon::PlayFilled
+    };
+    if button_in(
+        ui,
+        play,
+        play_icon,
+        26.0,
+        Color32::WHITE,
+        &gettext(app.locale, if now.playing { "Pause" } else { "Play" }),
+    )
+    .clicked()
+    {
+        app.actions.push(Action::TogglePlay);
+    }
+    if !now.is_episode {
+        let saved = app.is_saved(&now.uri).unwrap_or(false);
+        let label = gettext(app.locale, "Save to Liked Songs");
+        if saved_button(ui, slot(40.0), saved, 22.0, &palette, &label).clicked() {
+            app.actions.push(Action::ToggleSaved(now.uri.clone()));
+        }
+    }
+    let device = slot(40.0);
+    let (device_icon, device_colour) = device_look(app, now);
+    let response = button_in(
+        ui,
+        device,
+        device_icon,
+        22.0,
+        device_colour,
+        &gettext(app.locale, "Connect to a device"),
+    );
+    remember_devices_button(ui, response.rect);
+    if response.clicked() {
+        app.actions.push(Action::ToggleDevicesPopup);
+    }
 
-            let text_left = cover.right() + 10.0;
-            let text_right = right - 2.0;
-            let painter = ui.painter().with_clip_rect(Rect::from_min_max(
-                pos2(text_left, card.top()),
-                pos2(text_right, card.bottom()),
-            ));
-            crate::bidi::paint_line(
-                &painter,
-                text_left,
-                text_right,
-                card.center().y - 9.0,
-                &now.title,
-                theme::semibold(13.5),
-                Color32::WHITE,
-            );
-            let subtitle = device_subtitle(app, now);
-            crate::bidi::paint_line(
-                &painter,
-                text_left,
-                text_right,
-                card.center().y + 9.0,
-                &subtitle,
-                theme::regular(12.0),
-                if now.local {
-                    Color32::from_white_alpha(190)
-                } else {
-                    palette.accent
-                },
-            );
+    let text_left = cover.right() + 10.0;
+    let text_right = right - 2.0;
+    let painter = ui.painter().with_clip_rect(Rect::from_min_max(
+        pos2(text_left, card.top()),
+        pos2(text_right, card.bottom()),
+    ));
+    crate::bidi::paint_line(
+        &painter,
+        text_left,
+        text_right,
+        card.center().y - 9.0,
+        &now.title,
+        theme::semibold(13.5),
+        Color32::WHITE,
+    );
+    let subtitle = device_subtitle(app, now);
+    crate::bidi::paint_line(
+        &painter,
+        text_left,
+        text_right,
+        card.center().y + 9.0,
+        &subtitle,
+        theme::regular(12.0),
+        if now.local {
+            Color32::from_white_alpha(190)
+        } else {
+            palette.accent
+        },
+    );
 
-            // How far into the song, along the card's bottom edge.
-            let track = Rect::from_min_max(
-                pos2(card.left() + 8.0, card.bottom() - 2.0),
-                pos2(card.right() - 8.0, card.bottom()),
-            );
-            ui.painter()
-                .rect_filled(track, CornerRadius::same(1), Color32::from_white_alpha(60));
-            let done = progress(now);
-            if done > 0.0 {
-                let mut filled = track;
-                filled.set_right(track.left() + track.width() * done);
-                ui.painter()
-                    .rect_filled(filled, CornerRadius::same(1), Color32::WHITE);
-            }
-            if open.clicked() {
-                app.actions.push(Action::SetPhonePlayer(true));
-            }
-        });
+    // How far into the song, along the card's bottom edge.
+    let track = Rect::from_min_max(
+        pos2(card.left() + 8.0, card.bottom() - 2.0),
+        pos2(card.right() - 8.0, card.bottom()),
+    );
+    ui.painter()
+        .rect_filled(track, CornerRadius::same(1), Color32::from_white_alpha(60));
+    let done = progress(now);
+    if done > 0.0 {
+        let mut filled = track;
+        filled.set_right(track.left() + track.width() * done);
+        ui.painter()
+            .rect_filled(filled, CornerRadius::same(1), Color32::WHITE);
+    }
+    if open.clicked() {
+        app.actions.push(Action::SetPhonePlayer(true));
+    }
 }
 
 /// The artists, or where the music plays when that is not this phone, as
@@ -413,6 +440,40 @@ fn progress(now: &NowPlaying) -> f32 {
     } else {
         (now.position_ms as f32 / now.duration_ms as f32).clamp(0.0, 1.0)
     }
+}
+
+/// Spotify's add button: a plus in a ring, or a green disc with a check
+/// once the song is in Liked Songs.
+fn saved_button(
+    ui: &mut egui::Ui,
+    rect: Rect,
+    saved: bool,
+    size: f32,
+    palette: &theme::Palette,
+    label: &str,
+) -> egui::Response {
+    let response = ui.interact(
+        rect,
+        Id::new(("phone-saved", rect.min.x as i32, rect.min.y as i32)),
+        Sense::click(),
+    );
+    response
+        .widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, saved, label));
+    let mark = Rect::from_center_size(rect.center(), vec2(size, size));
+    if saved {
+        ui.painter()
+            .circle_filled(mark.center(), size / 2.0, palette.accent);
+        theme::paint_icon(
+            ui,
+            Icon::Check,
+            mark.shrink(size * 0.22),
+            size * 0.56,
+            Color32::BLACK,
+        );
+    } else {
+        theme::paint_icon(ui, Icon::CirclePlus, mark, size, Color32::WHITE);
+    }
+    response
 }
 
 /// An icon button centred in `rect`, which is also where it takes taps.
@@ -476,7 +537,7 @@ fn home_header(app: &mut App, ui: &mut egui::Ui) {
         ui.add_space(PAGE_PADDING);
         ui.spacing_mut().item_spacing.x = 8.0;
         super::topbar::account_button(app, ui);
-        ui.add_space(2.0);
+        ui.add_space(4.0);
         for (shelves, label) in [
             (HomeShelves::All, gettext(app.locale, "All")),
             (HomeShelves::Music, gettext(app.locale, "Music")),
@@ -495,13 +556,13 @@ fn chip(ui: &mut egui::Ui, palette: &theme::Palette, label: &str, on: bool) -> e
     let galley = ui
         .painter()
         .layout_no_wrap(label.to_owned(), theme::medium(13.0), palette.text);
-    let size = vec2(galley.size().x + 28.0, 32.0);
+    let size = vec2(galley.size().x + 32.0, 32.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, on, label));
     let (fill, text) = if on {
         (palette.accent, palette.on_accent)
     } else {
-        (palette.surface, palette.text)
+        (palette.surface_hover, palette.text)
     };
     ui.painter().rect_filled(rect, CornerRadius::same(16), fill);
     ui.painter().text(
@@ -1011,8 +1072,12 @@ mod tests {
 
     #[test]
     fn the_player_is_dark_in_the_light_theme() {
-        let dark = theme::Palette::dark();
+        let dark = theme::Palette::phone_dark();
         assert_eq!(player_palette(dark), dark);
+        assert_eq!(
+            player_palette(theme::Palette::dark()),
+            theme::Palette::dark()
+        );
         let light = theme::Palette::light();
         let player = player_palette(light);
         assert!(player.dark);

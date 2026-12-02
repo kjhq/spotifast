@@ -1462,6 +1462,9 @@ fn contents(app: &mut App, ui: &mut egui::Ui, grid_art: Option<Rect>, phone: boo
                     super::widgets::load_more_when_near_end(ui, app, page, true);
                 }
                 ui.add_space(grid_art.map_or(0.0, |rect| ui.max_rect().bottom() - rect.top()));
+                if phone {
+                    ui.add_space(super::phone::bottom_height(app));
+                }
                 return;
             }
 
@@ -1757,6 +1760,10 @@ fn contents(app: &mut App, ui: &mut egui::Ui, grid_art: Option<Rect>, phone: boo
             }
             if let Some(page) = more_page {
                 super::widgets::load_more_when_near_end(ui, app, page, true);
+            }
+            // Clear of the phone's floating tabs and mini player.
+            if phone {
+                ui.add_space(super::phone::bottom_height(app));
             }
         },
     );
