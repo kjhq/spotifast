@@ -1078,10 +1078,11 @@ mod tests {
     /// The tabs, the mini player and Now Playing, with the demo's song
     /// playing: Library is a page of its own, the mini player opens Now
     /// Playing, which hides the tabs and offers like and add apart.
+    /// The demo's account and song, drawn on a phone; its files go under
+    /// the returned folder.
     #[cfg(feature = "demo")]
-    #[test]
-    fn the_phone_shows_tabs_a_mini_player_and_now_playing() {
-        let root = std::env::temp_dir().join(format!("spotifast-phone-{}", std::process::id()));
+    fn demo_phone(name: &str) -> (App, egui::Context, std::path::PathBuf) {
+        let root = std::env::temp_dir().join(format!("spotifast-{name}-{}", std::process::id()));
         let mut app = App::new(
             &crate::backend::Waker::default(),
             crate::paths::AppDirs {
@@ -1100,6 +1101,13 @@ mod tests {
         crate::demo::populate(&mut app);
         let ctx = egui::Context::default();
         app.attach(&ctx);
+        (app, ctx, root)
+    }
+
+    #[cfg(feature = "demo")]
+    #[test]
+    fn the_phone_shows_tabs_a_mini_player_and_now_playing() {
+        let (mut app, ctx, root) = demo_phone("phone");
         let title = app.now_playing().expect("the demo plays a song").title;
 
         let home = drawn(&mut app, &ctx);
@@ -1132,6 +1140,72 @@ mod tests {
         );
         assert!(app.back_pressed());
         assert!(!app.phone_player_open);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// After a scroll, the lyrics card's Follow button takes untimed lyrics
+    /// back to following the song.
+    #[cfg(feature = "demo")]
+    #[test]
+    fn the_lyrics_cards_follow_button_resumes_following() {
+        let (mut app, ctx, root) = demo_phone("phone-follow");
+        app.set_phone_player(true);
+        app.lyrics = Loadable::Loaded(Some(crate::lyrics::Lyrics {
+            lines: ["One", "Two", "Three"]
+                .map(|text| crate::lyrics::Line {
+                    at_ms: None,
+                    text: text.into(),
+                })
+                .into(),
+            synced: false,
+            instrumental: false,
+        }));
+        app.lyrics_following = false;
+        let screen = Rect::from_min_size(egui::Pos2::ZERO, vec2(412.0, 1600.0));
+        let frame = |app: &mut App, events: Vec<egui::Event>| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |ui| show(app, ui),
+            );
+            output.textures_delta.clear();
+            let mut follow = None;
+            for clipped in &output.shapes {
+                if let egui::epaint::Shape::Text(text) = &clipped.shape
+                    && text.galley.job.text == "Follow"
+                {
+                    follow = Some(text.visual_bounding_rect().center());
+                }
+            }
+            follow
+        };
+        frame(&mut app, Vec::new());
+        let at = frame(&mut app, Vec::new()).expect("Follow shows while not following");
+        app.actions.clear();
+        let press = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(&mut app, vec![egui::Event::PointerMoved(at), press(true)]);
+        frame(&mut app, vec![press(false)]);
+        assert!(
+            app.actions
+                .iter()
+                .any(|action| matches!(action, Action::FollowLyrics)),
+            "{:?}",
+            app.actions
+        );
+        for action in std::mem::take(&mut app.actions) {
+            app.apply(action, &ctx);
+        }
+        assert!(app.lyrics_following);
+        app.actions.clear();
+        assert!(frame(&mut app, Vec::new()).is_none(), "Follow hides again");
         let _ = std::fs::remove_dir_all(root);
     }
 }
