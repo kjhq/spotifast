@@ -208,48 +208,67 @@ fn show_actions(
     let palette = app.palette;
     let locale = app.locale;
     let saved = app.is_saved(&show.uri).unwrap_or(false);
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 18.0;
-        if let Some(latest) = latest {
-            if app.play_pending(&latest.uri) {
-                theme::circle_spinner(
-                    ui,
-                    56.0,
-                    palette.accent,
-                    palette.on_accent,
-                    &gettext(locale, "Starting…"),
-                );
-            } else if theme::circle_button(
+    let phone = super::phone::enabled();
+    let play = |app: &mut App, ui: &mut egui::Ui| {
+        let Some(latest) = latest else {
+            return;
+        };
+        if app.play_pending(&latest.uri) {
+            theme::circle_spinner(
                 ui,
-                Icon::PlayFilled,
                 56.0,
                 palette.accent,
-                palette.accent_hover,
                 palette.on_accent,
-                &gettext(locale, "Play latest episode"),
-            )
-            .clicked()
-            {
-                app.actions.push(Action::PlayEpisode {
-                    uri: latest.uri.clone(),
-                    resume_ms: latest.resume_ms(),
-                });
-            }
+                &gettext(locale, "Starting…"),
+            );
+        } else if theme::circle_button(
+            ui,
+            Icon::PlayFilled,
+            56.0,
+            palette.accent,
+            palette.accent_hover,
+            palette.on_accent,
+            &gettext(locale, "Play latest episode"),
+        )
+        .clicked()
+        {
+            app.actions.push(Action::PlayEpisode {
+                uri: latest.uri.clone(),
+                resume_ms: latest.resume_ms(),
+            });
         }
-        let (icon, color, tooltip) = if saved {
-            (
-                Icon::CircleCheck,
-                palette.accent,
-                gettext(locale, "Remove from Your Library"),
-            )
+    };
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 18.0;
+        // Spotify's phone podcast page: a Follow pill and the menu on the
+        // left, the play button on the right.
+        if !phone {
+            play(app, ui);
+        }
+        let follow = if phone {
+            let label = if saved {
+                gettext(locale, "Following")
+            } else {
+                gettext(locale, "Follow")
+            };
+            theme::pill_button(ui, &palette, &label, false)
         } else {
-            (
-                Icon::CirclePlus,
-                palette.secondary,
-                gettext(locale, "Follow podcast"),
-            )
+            let (icon, color, tooltip) = if saved {
+                (
+                    Icon::CircleCheck,
+                    palette.accent,
+                    gettext(locale, "Remove from Your Library"),
+                )
+            } else {
+                (
+                    Icon::CirclePlus,
+                    palette.secondary,
+                    gettext(locale, "Follow podcast"),
+                )
+            };
+            theme::icon_button(ui, icon, 26.0, color, palette.text, &tooltip)
         };
-        if theme::icon_button(ui, icon, 26.0, color, palette.text, &tooltip).clicked() {
+        if follow.clicked() {
             app.actions.push(Action::ToggleSaved(show.uri.clone()));
         }
         let more = theme::icon_button(
@@ -270,6 +289,11 @@ fn show_actions(
                     refresh_menu_item(app, ui, &Page::Show(show.id.clone()), refreshing);
                 }
             });
+        if phone {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                play(app, ui)
+            });
+        }
     });
     ui.add_space(16.0);
 }
