@@ -1511,15 +1511,10 @@ mod tests {
         }
         let shown = text_positions(&frame(&mut app, &ctx, Vec::new()));
         assert!(!shown.contains_key("Title"), "a column heading: {shown:?}");
-        // The first song's name: the highest line left of the middle below
-        // the header.
-        let (song, at) = shown
-            .iter()
-            .filter(|(words, at)| {
-                at.y > 380.0 && at.y < 700.0 && at.x > 50.0 && at.x < 120.0 && words.len() > 2
-            })
-            .min_by(|a, b| a.1.y.total_cmp(&b.1.y))
-            .map(|(words, at)| (words.clone(), *at))
+        // The playlist's first song.
+        let song = "Rosewood";
+        let at = *shown
+            .get(song)
             .unwrap_or_else(|| panic!("no song on the playlist: {shown:?}"));
         tap(&mut app, &ctx, at + vec2(4.0, 4.0));
         assert!(
@@ -1597,13 +1592,9 @@ mod tests {
             frame(&mut app, &ctx, Vec::new());
         }
         let shown = text_positions(&frame(&mut app, &ctx, Vec::new()));
-        let song = shown
-            .iter()
-            .filter(|(words, at)| {
-                at.y > 380.0 && at.y < 700.0 && at.x > 50.0 && at.x < 120.0 && words.len() > 2
-            })
-            .min_by(|a, b| a.1.y.total_cmp(&b.1.y))
-            .map(|(_, at)| *at)
+        // The playlist's first song.
+        let song = *shown
+            .get("Rosewood")
             .unwrap_or_else(|| panic!("no song on the playlist: {shown:?}"));
         // The row's three dots, at its right end.
         tap(&mut app, &ctx, egui::pos2(366.0, song.y + 10.0));

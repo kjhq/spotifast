@@ -221,10 +221,17 @@ fn hero_text(app: &mut App, ui: &mut egui::Ui, hero: &Hero<'_>, cover_size: f32,
     {
         hero_description(app, ui, &palette, description);
     }
+    // On the phone the owner has a line of their own, as in Spotify's app;
+    // the rest follows on the next.
+    let split = if phone && hero.avatar.is_some() {
+        1.min(hero.byline.len())
+    } else {
+        0
+    };
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         if let Some(avatar) = &hero.avatar {
-            let size = 18.0;
+            let size = if phone { 24.0 } else { 18.0 };
             let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
             let url = match avatar {
                 Avatar::Placeholder => None,
@@ -232,8 +239,59 @@ fn hero_text(app: &mut App, ui: &mut egui::Ui, hero: &Hero<'_>, cover_size: f32,
             };
             widgets::paint_cover(ui, &palette, url, rect, size / 2.0, Icon::User, Some(&art));
         }
-        for (index, (text, page)) in hero.byline.iter().enumerate() {
-            if index > 0 {
+        let first = if split > 0 {
+            &hero.byline[..split]
+        } else {
+            &hero.byline[..]
+        };
+        byline_items(app, ui, hero, first, 0);
+    });
+    if split > 0 && hero.byline.len() > split {
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            byline_items(app, ui, hero, &hero.byline[split..], split);
+        });
+    }
+}
+
+/// Byline items joined by dots. Each dot stays with the item after it, so
+/// a wrapped line never ends in a dot.
+fn byline_items(
+    app: &mut App,
+    ui: &mut egui::Ui,
+    hero: &Hero<'_>,
+    items: &[(String, Option<Page>)],
+    offset: usize,
+) {
+    let palette = app.palette;
+    for (index, (text, page)) in items.iter().enumerate() {
+        // A whole item, its dot included, moves to the next line when the
+        // rest of this one is too short for it.
+        let font = if page.is_some() {
+            theme::semibold(13.5)
+        } else {
+            theme::regular(13.5)
+        };
+        let mut needed = ui
+            .painter()
+            .layout_no_wrap(text.clone(), font, palette.text)
+            .size()
+            .x;
+        if index > 0 {
+            needed += 12.0;
+        }
+        let mut dot = index > 0;
+        if needed > ui.available_size_before_wrap().x
+            && ui.cursor().left() > ui.max_rect().left() + 1.0
+        {
+            ui.end_row();
+            // A line starts with an item, not a dot.
+            dot = false;
+        }
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            if dot {
                 theme::text(ui, "•", theme::regular(13.5), palette.secondary);
             }
             let response = match page {
@@ -247,12 +305,12 @@ fn hero_text(app: &mut App, ui: &mut egui::Ui, hero: &Hero<'_>, cover_size: f32,
                 None => theme::text(ui, text, theme::regular(13.5), palette.secondary),
             };
             if let Some((at, tooltip)) = &hero.byline_tooltip
-                && *at == index
+                && *at == offset + index
             {
                 response.on_hover_text(tooltip);
             }
-        }
-    });
+        });
+    }
 }
 
 /// A description on one line, its links clickable as in Spotify: a Spotify

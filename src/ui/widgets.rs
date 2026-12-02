@@ -2223,7 +2223,8 @@ fn track_row_contents(
     // when a mouse click gives the row focus for arrow-key navigation.
     let cols = columns(width, &row);
     let painter = ui.painter().clone();
-    let mut x = rect.left() + 8.0;
+    // On the phone the cover lines up with the page's text, as Spotify's.
+    let mut x = rect.left() + if phone { 0.0 } else { 8.0 };
 
     // Number / play.
     if cols.number > 0.0 {
@@ -2271,7 +2272,10 @@ fn track_row_contents(
             40.0
         };
         let cover_rect = Rect::from_center_size(
-            pos2(x + size / 2.0 + 2.0, rect.center().y),
+            pos2(
+                x + size / 2.0 + if phone { 0.0 } else { 2.0 },
+                rect.center().y,
+            ),
             Vec2::splat(size),
         );
         paint_cover(
@@ -2320,7 +2324,7 @@ fn track_row_contents(
         }
         x += cols.cover;
     }
-    let right_fixed = cols.heart + cols.duration + cols.more + 8.0;
+    let right_fixed = cols.heart + cols.duration + cols.more + if phone { 0.0 } else { 8.0 };
     let text_right =
         rect.right() - right_fixed - cols.plays - cols.added - cols.added_by - cols.album;
     let title_rect = Rect::from_min_max(
