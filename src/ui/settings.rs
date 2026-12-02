@@ -6,7 +6,7 @@ use crate::api::models::pick_image;
 use crate::app::App;
 use crate::i18n::{gettext, ngettext, pgettext};
 use crate::model::{Action, Dialog};
-use crate::settings::{LanguageChoice, ProxyMode, ThemeChoice};
+use crate::settings::{ProxyMode, ThemeChoice};
 use crate::theme::{self, Icon, Palette};
 use crate::winamp::SkinKind;
 
@@ -1248,13 +1248,6 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             }
         }),
         RowText::new(
-            gettext(locale, "Language"),
-            gettext(
-                locale,
-                "System follows your computer's language. Untranslated text stays in English.",
-            ),
-        ),
-        RowText::new(
             accent_from_art.clone(),
             gettext(
                 locale,
@@ -1320,7 +1313,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         pair_row(fastframe_theme::Base::Light),
         pair_row(fastframe_theme::Base::Dark),
     ];
-    for index in [8, 9, 10] {
+    for index in [7, 8, 9] {
         appearance_rows[index].available &= visualizers;
     }
     if section_matches(&needle, &appearance, &appearance_rows) {
@@ -1425,8 +1418,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 },
             );
             for (row, base) in [
-                (&appearance_rows[11], fastframe_theme::Base::Light),
-                (&appearance_rows[12], fastframe_theme::Base::Dark),
+                (&appearance_rows[10], fastframe_theme::Base::Light),
+                (&appearance_rows[11], fastframe_theme::Base::Dark),
             ] {
                 filtered_row(ui, &palette, &needle, &appearance, row, |ui| {
                     pair_picker(app, ui, base, &row.title);
@@ -1438,14 +1431,6 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 &needle,
                 &appearance,
                 &appearance_rows[1],
-                |ui| language_picker(app, ui),
-            );
-            filtered_row(
-                ui,
-                &palette,
-                &needle,
-                &appearance,
-                &appearance_rows[2],
                 |ui| {
                     if widgets::switch(
                         ui,
@@ -1477,7 +1462,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     &palette,
                     &needle,
                     &appearance,
-                    &appearance_rows[8],
+                    &appearance_rows[7],
                     choices_width,
                     |ui| {
                         let mut choose = |ui: &mut egui::Ui, mode: PlayerBarVis, label: &str| {
@@ -1519,7 +1504,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 &palette,
                 &needle,
                 &appearance,
-                &appearance_rows[9],
+                &appearance_rows[8],
                 |ui| {
                     if widgets::switch(
                         ui,
@@ -1538,7 +1523,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 &palette,
                 &needle,
                 &appearance,
-                &appearance_rows[10],
+                &appearance_rows[9],
                 |ui| {
                     if let Some(rate) = frame_rate_dial(
                         ui,
@@ -1557,7 +1542,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 &palette,
                 &needle,
                 &appearance,
-                &appearance_rows[3],
+                &appearance_rows[2],
                 |ui| {
                     if widgets::switch(
                         ui,
@@ -1576,7 +1561,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 &palette,
                 &needle,
                 &appearance,
-                &appearance_rows[4],
+                &appearance_rows[3],
                 |ui| {
                     if widgets::switch(
                         ui,
@@ -1595,7 +1580,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 &palette,
                 &needle,
                 &appearance,
-                &appearance_rows[5],
+                &appearance_rows[4],
                 |ui| {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
@@ -1626,7 +1611,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     &palette,
                     &needle,
                     &appearance,
-                    &appearance_rows[6],
+                    &appearance_rows[5],
                     |ui| {
                         if widgets::switch(
                             ui,
@@ -1647,7 +1632,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     &palette,
                     &needle,
                     &appearance,
-                    &appearance_rows[7],
+                    &appearance_rows[6],
                     |ui| {
                         let mut custom = app.settings.custom_titlebar;
                         if widgets::switch(ui, &palette, &custom_titlebar, &mut custom).changed() {
@@ -2753,44 +2738,6 @@ fn pair_picker(app: &mut App, ui: &mut egui::Ui, base: fastframe_theme::Base, na
         });
     response.response.widget_info(|| {
         let mut info = egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, ui.is_enabled(), name);
-        info.current_text_value = Some(selected.to_string());
-        info
-    });
-}
-
-fn language_picker(app: &mut App, ui: &mut egui::Ui) {
-    let locale = app.locale;
-    let system = pgettext(locale, "language", "System");
-    let current = app.settings.language;
-    let selected = match current {
-        LanguageChoice::System => system.clone(),
-        LanguageChoice::Locale(chosen) => chosen.native_name().into(),
-    };
-    let response = egui::ComboBox::from_id_salt("interface_language")
-        .selected_text(selected.as_ref())
-        .width(200.0_f32.min(ui.available_width()))
-        // As many languages as a menu holds before it scrolls, not five.
-        .height(1000.0)
-        .show_ui(ui, |ui| {
-            let choices = std::iter::once((LanguageChoice::System, system.clone())).chain(
-                crate::i18n::LOCALES
-                    .iter()
-                    .map(|&each| (LanguageChoice::Locale(each), each.native_name().into())),
-            );
-            for (choice, label) in choices {
-                if ui
-                    .selectable_label(current == choice, label.as_ref())
-                    .clicked()
-                    && current != choice
-                {
-                    app.actions.push(Action::SetLanguage(choice));
-                }
-            }
-        });
-    let name = gettext(locale, "Language");
-    response.response.widget_info(|| {
-        let mut info =
-            egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, ui.is_enabled(), name.as_ref());
         info.current_text_value = Some(selected.to_string());
         info
     });
