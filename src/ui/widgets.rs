@@ -2471,13 +2471,29 @@ fn track_row_contents(
                     if track.explicit {
                         explicit_badge(ui, &palette);
                     }
-                    artist_links(
-                        ui,
-                        app,
-                        &track.artists,
-                        theme::regular(subtitle_size),
-                        subtitle_color,
-                    );
+                    // A finger on the names plays the song, as in Spotify's
+                    // phone app; the row's menu goes to the artist.
+                    if phone {
+                        let names: Vec<&str> = track
+                            .artists
+                            .iter()
+                            .map(|artist| artist.name.as_str())
+                            .collect();
+                        theme::text(
+                            ui,
+                            names.join(", "),
+                            theme::regular(subtitle_size),
+                            subtitle_color,
+                        );
+                    } else {
+                        artist_links(
+                            ui,
+                            app,
+                            &track.artists,
+                            theme::regular(subtitle_size),
+                            subtitle_color,
+                        );
+                    }
                     if let Some(added) = row.added_at.filter(|a| !a.starts_with("1970-01-01"))
                         && cols.added == 0.0
                         && !phone
@@ -2504,12 +2520,20 @@ fn track_row_contents(
                         .map(|show| show.name.clone())
                         .unwrap_or_default();
                     let show_id = episode.show.as_ref().map(|show| show.id.clone());
-                    let response =
-                        theme::link(ui, subtitle, theme::regular(subtitle_size), subtitle_color);
-                    if response.clicked()
-                        && let Some(id) = show_id
-                    {
-                        app.actions.push(Action::Open(Page::Show(id)));
+                    if phone {
+                        theme::text(ui, subtitle, theme::regular(subtitle_size), subtitle_color);
+                    } else {
+                        let response = theme::link(
+                            ui,
+                            subtitle,
+                            theme::regular(subtitle_size),
+                            subtitle_color,
+                        );
+                        if response.clicked()
+                            && let Some(id) = show_id
+                        {
+                            app.actions.push(Action::Open(Page::Show(id)));
+                        }
                     }
                     if let Some(added) = row.added_at.filter(|a| !a.starts_with("1970-01-01"))
                         && cols.added == 0.0

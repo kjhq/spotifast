@@ -1594,6 +1594,24 @@ mod tests {
             "a tap on {song} did not play it: {:?}",
             app.actions
         );
+        // The artist's name under a song is part of the row, as in
+        // Spotify's phone app: a tap there plays the song too.
+        app.actions.clear();
+        let artist = *shown
+            .get("Khruangbin")
+            .unwrap_or_else(|| panic!("no Khruangbin row: {shown:?}"));
+        tap(&mut app, &ctx, artist + vec2(4.0, 4.0));
+        assert!(
+            app.actions
+                .iter()
+                .any(|action| matches!(action, Action::PlayFromRow { .. }))
+                && !app
+                    .actions
+                    .iter()
+                    .any(|action| matches!(action, Action::Open(Page::Artist(_)))),
+            "a tap on an artist's name did not play the song: {:?}",
+            app.actions
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 
