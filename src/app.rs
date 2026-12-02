@@ -7,6 +7,8 @@ use std::time::{Duration, Instant};
 
 use egui::Color32;
 
+#[cfg(target_os = "android")]
+use crate::android_media::NowPlaying as MediaControls;
 use crate::api::PlayRequest;
 use crate::api::models::{
     Album, Artist, ArtistRef, Device, PlayableItem, PlaybackState, Playlist, PlaylistItem, Queue,
@@ -25,9 +27,11 @@ use crate::settings::{CachedRootlist, SessionState, Settings, ThemeChoice};
 use crate::single_instance::ControlCommand;
 use crate::theme::{self, Palette};
 use crate::util;
+#[cfg(not(target_os = "android"))]
+use fastframe_now_playing::NowPlaying as MediaControls;
 use fastframe_now_playing::{
-    Command as MediaCommand, NowPlaying as MediaControls, Playback as MediaPlayback,
-    Repeat as MediaRepeat, State as MediaState, Track as MediaTrack,
+    Command as MediaCommand, Playback as MediaPlayback, Repeat as MediaRepeat, State as MediaState,
+    Track as MediaTrack,
 };
 
 const REMOTE_POLL_ACTIVE: Duration = Duration::from_secs(4);
@@ -1246,8 +1250,9 @@ impl App {
         }
         let soloist_onboarding = session.soloist_onboarding.restore(settings.soloist_enabled);
         let wake = waker.clone();
-        let media_controls = options
-            .media_controls
+        // Android's controls live in the app's own service, so they start
+        // whatever the desktop surfaces do.
+        let media_controls = (options.media_controls || cfg!(target_os = "android"))
             .then(|| MediaControls::start(media_app(), move || wake.wake()));
         #[cfg(target_os = "linux")]
         let system_appearance = {
@@ -6212,7 +6217,13 @@ impl App {
                 ..MediaState::default()
             },
         };
+        #[cfg(target_os = "android")]
+        let route = self
+            .now_playing()
+            .map_or((true, false), |now| (now.local, now.can_set_volume));
         if let Some(controls) = &mut self.media_controls {
+            #[cfg(target_os = "android")]
+            controls.set_route(route.0, route.1);
             controls.update(state);
         }
         let playing = self.now_playing().is_some_and(|now| now.playing);
@@ -10568,6 +10579,25 @@ impl App {
 
     pub fn can_go_back(&self) -> bool {
         self.history_index > 0
+    }
+
+    /// Android's back button or gesture: closes what is open over the page,
+    /// else goes back a page. False when there is nothing left to go back
+    /// to, so the phone can leave the app (still playing).
+    #[cfg(any(target_os = "android", test))]
+    pub(crate) fn back_pressed(&mut self) -> bool {
+        if self.dialog.is_some() {
+            self.actions.push(Action::CloseDialog);
+        } else if self.show_devices {
+            self.show_devices = false;
+        } else if self.lyrics_fullscreen.is_some() {
+            self.actions.push(Action::SetLyricsFullscreen(false));
+        } else if self.can_go_back() {
+            self.actions.push(Action::Back);
+        } else {
+            return false;
+        }
+        true
     }
 
     pub fn can_go_forward(&self) -> bool {
@@ -25374,6 +25404,27 @@ mod tests {
                 .unwrap();
         app.receive_prerelease(uri, 3, Ok(data));
         assert!(app.album_pages.is_empty());
+    }
+
+    #[test]
+    fn android_back_closes_the_device_list_then_goes_back_then_lets_the_phone_leave() {
+        let mut app = test_app("android-back");
+        app.user = Some(crate::api::models::User::default());
+        app.open(Page::Search);
+        app.actions.clear();
+        app.show_devices = true;
+        assert!(app.back_pressed());
+        assert!(!app.show_devices);
+        assert!(app.actions.is_empty());
+        assert!(app.back_pressed());
+        assert!(matches!(app.actions.as_slice(), [Action::Back]));
+        let ctx = egui::Context::default();
+        for action in std::mem::take(&mut app.actions) {
+            app.apply(action, &ctx);
+        }
+        assert!(!app.can_go_back());
+        assert!(!app.back_pressed());
+        assert!(app.actions.is_empty());
     }
 
     #[test]

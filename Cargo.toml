@@ -231,6 +231,10 @@ android_logger = "0.15"
 winit = "0.30"
 # Opens links with an Android intent (already in the tree through egui).
 webbrowser = "1"
+# Feeds the MediaSession in PlaybackService (lock screen, notification,
+# headset buttons). Already in the tree through android-activity, whose
+# JavaVM it shares.
+jni = "0.22"
 
 [target.'cfg(unix)'.dependencies]
 # Tells a Soloist that has fully exited from one still dying (`soloist/mod.rs`).
