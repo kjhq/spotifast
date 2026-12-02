@@ -4223,6 +4223,9 @@ pub fn search_field_sized(
             .text_color(palette.text)
             .frame(egui::Frame::NONE)
             .desired_width(field_rect.width())
+            // The whole height of the box takes the tap, not just the line
+            // of text in its middle.
+            .min_size(vec2(0.0, field_rect.height()))
             .vertical_align(Align::Center)
             .layouter(&mut layouter),
     );

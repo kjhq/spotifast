@@ -2119,6 +2119,41 @@ mod tests {
         assert!(off.is_empty(), "words off the screen:\n{}", off.join("\n"));
     }
 
+    /// The Search box takes a tap anywhere in it, not only on the line of
+    /// text in its middle: a thumb lands high or low.
+    #[cfg(feature = "demo")]
+    #[test]
+    fn the_whole_search_box_takes_a_tap() {
+        let (mut app, ctx, root) = demo_phone("phone-search-box");
+        app.open(Page::Search);
+        for action in std::mem::take(&mut app.actions) {
+            app.apply(action, &ctx);
+        }
+        for _ in 0..3 {
+            frame(&mut app, &ctx, Vec::new());
+        }
+        let boxes: Vec<Rect> = ctx.viewport(|viewport| {
+            viewport
+                .prev_pass
+                .widgets
+                .layers()
+                .flat_map(|(_, rects)| rects.iter())
+                .filter(|widget| {
+                    widget.rect.width() > 300.0 && (widget.rect.height() - 48.0).abs() < 1.0
+                })
+                .map(|widget| widget.rect)
+                .collect()
+        });
+        let search_box = *boxes.first().expect("no 48-point search box");
+        tap(&mut app, &ctx, search_box.left_top() + vec2(120.0, 4.0));
+        frame(&mut app, &ctx, Vec::new());
+        assert!(
+            ctx.memory(|memory| memory.focused().is_some()),
+            "a tap at the top of the search box {search_box:?} did not focus it"
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     /// No phone page is wider than the screen: one wide control hides the
     /// right edge of everything laid out after it.
     #[cfg(feature = "demo")]
