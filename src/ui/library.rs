@@ -75,7 +75,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, page: Page) {
                     .id(ui.make_persistent_id(("library-album-menu", &album.uri)))
                     .frame(widgets::menu_frame(&palette))
                     .phone_sheet(&palette)
-                    .show(|ui| widgets::context_menu_items(ui, app, &album.uri, &album.name, None));
+                    .show_sheet(|ui| {
+                        widgets::context_menu_items(ui, app, &album.uri, &album.name, None)
+                    });
             });
             let list = &app.library.albums;
             let (loading, error, can_load, empty) = (
@@ -134,7 +136,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, page: Page) {
                     .id(ui.make_persistent_id(("library-artist-menu", &artist.uri)))
                     .frame(widgets::menu_frame(&palette))
                     .phone_sheet(&palette)
-                    .show(|ui| {
+                    .show_sheet(|ui| {
                         widgets::context_menu_items(ui, app, &artist.uri, &artist.name, None)
                     });
             });
@@ -180,7 +182,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, page: Page) {
                     .id(ui.make_persistent_id(("library-show-menu", &show.uri)))
                     .frame(widgets::menu_frame(&palette))
                     .phone_sheet(&palette)
-                    .show(|ui| widgets::context_menu_items(ui, app, &show.uri, &show.name, None));
+                    .show_sheet(|ui| {
+                        widgets::context_menu_items(ui, app, &show.uri, &show.name, None)
+                    });
             });
             let list = &app.library.shows;
             let (loading, error, can_load, empty) = (

@@ -655,7 +655,7 @@ pub(crate) fn account_button(app: &mut App, ui: &mut egui::Ui) {
         .frame(super::widgets::menu_frame(&palette))
         .align(egui::RectAlign::BOTTOM_END)
         .phone_sheet(&palette)
-        .show(|ui| {
+        .show_sheet(|ui| {
             super::widgets::menu_width(ui, 200.0, 200.0);
             ui.add_space(4.0);
             // The plan sits right under the name, as one block:
@@ -685,12 +685,15 @@ pub(crate) fn account_button(app: &mut App, ui: &mut egui::Ui) {
             ) {
                 app.actions.push(Action::Open(Page::Settings));
             }
-            if super::widgets::menu_item(
-                ui,
-                &palette,
-                Some(Icon::Info),
-                &gettext(locale, "Keyboard shortcuts"),
-            ) {
+            // A phone has no keyboard to list shortcuts for.
+            if !super::phone::enabled()
+                && super::widgets::menu_item(
+                    ui,
+                    &palette,
+                    Some(Icon::Info),
+                    &gettext(locale, "Keyboard shortcuts"),
+                )
+            {
                 app.actions
                     .push(Action::ShowDialog(crate::model::Dialog::Shortcuts));
             }

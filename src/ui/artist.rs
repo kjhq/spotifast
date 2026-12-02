@@ -197,7 +197,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, id: &str) {
                                     .id(ui.make_persistent_id(("discography-menu", &album.uri)))
                                     .frame(widgets::menu_frame(&palette))
                                     .phone_sheet(&palette)
-                                    .show(|ui| {
+                                    .show_sheet(|ui| {
                                         widgets::context_menu_items(
                                             ui,
                                             app,
@@ -301,7 +301,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, id: &str) {
                             .id(ui.make_persistent_id(("related-artist-menu", &artist.uri)))
                             .frame(widgets::menu_frame(&palette))
                             .phone_sheet(&palette)
-                            .show(|ui| {
+                            .show_sheet(|ui| {
                                 widgets::context_menu_items(
                                     ui,
                                     app,
@@ -608,7 +608,7 @@ fn artist_more(app: &mut App, ui: &mut egui::Ui, artist: &Artist) {
     egui::Popup::menu(&more)
         .frame(widgets::menu_frame(&palette))
         .phone_sheet(&palette)
-        .show(|ui| widgets::context_menu_items(ui, app, &artist.uri, &artist.name, None));
+        .show_sheet(|ui| widgets::context_menu_items(ui, app, &artist.uri, &artist.name, None));
 }
 
 #[cfg(test)]

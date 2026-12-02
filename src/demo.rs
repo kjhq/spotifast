@@ -878,7 +878,7 @@ fn sonos_devices(app: &mut App, active: bool) {
 /// Words to go with the sample track, timed so that the one being sung
 /// sits mid-panel at the demo's playback position.
 #[cfg(any(test, feature = "demo"))]
-fn sample_lyrics() -> crate::lyrics::Lyrics {
+pub(crate) fn sample_lyrics() -> crate::lyrics::Lyrics {
     let lines = [
         (40_000, "Streetlights blinking down the river road"),
         (46_500, "Every window holding someone's evening"),

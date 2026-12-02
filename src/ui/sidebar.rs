@@ -410,7 +410,7 @@ fn sort_menu(app: &mut App, ui: &mut egui::Ui, shelf: Filter, selected: LibraryS
     egui::Popup::menu(&response)
         .frame(super::widgets::menu_frame(&app.palette))
         .phone_sheet(&app.palette)
-        .show(|ui| {
+        .show_sheet(|ui| {
             if phone {
                 super::widgets::menu_width(ui, 0.0, 0.0);
                 super::widgets::sheet_title(ui, &app.palette, &gettext(locale, "Sort by"));
@@ -2164,7 +2164,7 @@ fn entry_menu(app: &mut App, response: &egui::Response, entry: &Entry, custom_or
         egui::Popup::context_menu(response)
             .frame(super::widgets::menu_frame(&app.palette))
             .phone_sheet(&app.palette)
-            .show(|ui| {
+            .show_sheet(|ui| {
                 super::widgets::context_menu_items(
                     ui,
                     app,
@@ -2191,7 +2191,7 @@ fn entry_menu(app: &mut App, response: &egui::Response, entry: &Entry, custom_or
         egui::Popup::context_menu(response)
             .frame(super::widgets::menu_frame(&app.palette))
             .phone_sheet(&app.palette)
-            .show(|ui| {
+            .show_sheet(|ui| {
                 // The same width as every other menu; without it the menu
                 // stretches as wide as the window.
                 ui.set_min_width(200.0);

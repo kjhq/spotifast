@@ -325,7 +325,7 @@ fn quick_access(app: &mut App, ui: &mut egui::Ui) {
                         .id(ui.make_persistent_id(("quick-access-menu", uri)))
                         .frame(widgets::menu_frame(&palette))
                         .phone_sheet(&palette)
-                        .show(|ui| match song {
+                        .show_sheet(|ui| match song {
                             Some(track) => widgets::item_menu(
                                 ui,
                                 app,
@@ -485,7 +485,7 @@ fn release_card(app: &mut App, ui: &mut egui::Ui, album: &Album) {
         .id(ui.make_persistent_id(("home-new-releases-menu", &album.uri)))
         .frame(widgets::menu_frame(&palette))
         .phone_sheet(&palette)
-        .show(|ui| {
+        .show_sheet(|ui| {
             widgets::context_menu_items(ui, app, &album.uri, &album.name, None);
         });
 }
@@ -532,7 +532,7 @@ fn playlist_cards(app: &mut App, ui: &mut egui::Ui, menu: &str, playlists: &[Pla
             .id(ui.make_persistent_id((menu, &playlist.uri)))
             .frame(widgets::menu_frame(&palette))
             .phone_sheet(&palette)
-            .show(|ui| {
+            .show_sheet(|ui| {
                 let owned = app.user_id().is_some_and(|id| playlist.owned_by(id));
                 widgets::context_menu_items(
                     ui,
@@ -621,7 +621,7 @@ fn recently_played(app: &mut App, ui: &mut egui::Ui) {
                     .id(ui.make_persistent_id(("home-recently_played-menu", &track.uri)))
                     .frame(widgets::menu_frame(&palette))
                     .phone_sheet(&palette)
-                    .show(|ui| {
+                    .show_sheet(|ui| {
                         widgets::item_menu(
                             ui,
                             app,
@@ -770,7 +770,7 @@ fn podcasts(app: &mut App, ui: &mut egui::Ui) {
                     .id(ui.make_persistent_id(("home-podcasts-menu", &episode.uri)))
                     .frame(widgets::menu_frame(&palette))
                     .phone_sheet(&palette)
-                    .show(|ui| {
+                    .show_sheet(|ui| {
                         widgets::item_menu(
                             ui,
                             app,
@@ -852,7 +852,7 @@ fn top_artists(app: &mut App, ui: &mut egui::Ui) {
                     .id(ui.make_persistent_id(("home-top_artists-menu", &artist.uri)))
                     .frame(widgets::menu_frame(&palette))
                     .phone_sheet(&palette)
-                    .show(|ui| {
+                    .show_sheet(|ui| {
                         widgets::context_menu_items(ui, app, &artist.uri, &artist.name, None);
                     });
             }

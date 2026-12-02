@@ -595,7 +595,7 @@ fn now_playing_block(app: &mut App, ui: &mut egui::Ui, region: Rect, now: Option
             egui::Popup::context_menu(response)
                 .frame(super::widgets::menu_frame(&palette))
                 .phone_sheet(&palette)
-                .show(|ui| super::widgets::item_menu(ui, app, item, context.as_ref(), None));
+                .show_sheet(|ui| super::widgets::item_menu(ui, app, item, context.as_ref(), None));
         }
     }
 
@@ -681,7 +681,7 @@ pub(crate) fn playlist_checklist(
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .frame(super::widgets::menu_frame(&palette))
         .phone_sheet(&palette)
-        .show(|ui| {
+        .show_sheet(|ui| {
             let stored = ui.data(|data| data.get_temp::<String>(query_id));
             let fresh = stored.is_none();
             let mut query = stored.unwrap_or_default();
@@ -697,7 +697,8 @@ pub(crate) fn playlist_checklist(
                 &mut query,
                 Some(&mut checks),
             );
-            if fresh {
+            // No keyboard over the list on the phone until the field is tapped.
+            if fresh && !super::phone::enabled() {
                 field.request_focus();
             }
             super::widgets::menu_separator(ui, &palette);

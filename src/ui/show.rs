@@ -263,7 +263,7 @@ fn show_actions(
         egui::Popup::menu(&more)
             .frame(widgets::menu_frame(&palette))
             .phone_sheet(&palette)
-            .show(|ui| {
+            .show_sheet(|ui| {
                 widgets::context_menu_items(ui, app, &show.uri, &show.name, None);
                 if app.network_reachable {
                     widgets::menu_separator(ui, &palette);
@@ -473,11 +473,11 @@ pub fn episode_row(
     egui::Popup::menu(&more)
         .frame(widgets::menu_frame(&palette))
         .phone_sheet(&palette)
-        .show(|ui| widgets::item_menu(ui, app, &item, None, None));
+        .show_sheet(|ui| widgets::item_menu(ui, app, &item, None, None));
     egui::Popup::context_menu(&response)
         .frame(widgets::menu_frame(&palette))
         .phone_sheet(&palette)
-        .show(|ui| widgets::item_menu(ui, app, &item, None, None));
+        .show_sheet(|ui| widgets::item_menu(ui, app, &item, None, None));
     if response.double_clicked() {
         app.actions.push(Action::PlayEpisode {
             uri: episode.uri.clone(),

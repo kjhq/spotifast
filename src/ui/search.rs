@@ -546,7 +546,7 @@ fn top_result(
     egui::Popup::context_menu(&response)
         .frame(widgets::menu_frame(&palette))
         .phone_sheet(&palette)
-        .show(|ui| menu(ui, app));
+        .show_sheet(|ui| menu(ui, app));
 }
 
 fn songs(app: &mut App, ui: &mut egui::Ui, results: &SearchResults, limit: usize) {
@@ -627,7 +627,7 @@ fn artist_card(app: &mut App, ui: &mut egui::Ui, artist: &Artist) {
         .id(ui.make_persistent_id(("search-artist-menu", &artist.uri)))
         .frame(widgets::menu_frame(&app.palette))
         .phone_sheet(&app.palette)
-        .show(|ui| {
+        .show_sheet(|ui| {
             widgets::context_menu_items(ui, app, &artist.uri, &artist.name, None);
         });
 }
@@ -696,7 +696,7 @@ fn album_card(app: &mut App, ui: &mut egui::Ui, album: &crate::api::models::Albu
         .id(ui.make_persistent_id(("search-album-menu", &album.uri)))
         .frame(widgets::menu_frame(&app.palette))
         .phone_sheet(&app.palette)
-        .show(|ui| {
+        .show_sheet(|ui| {
             widgets::context_menu_items(ui, app, &album.uri, &album.name, None);
         });
 }
@@ -761,7 +761,7 @@ fn playlist_card(app: &mut App, ui: &mut egui::Ui, playlist: &crate::api::models
         .id(ui.make_persistent_id(("search-playlist-menu", &playlist.uri)))
         .frame(widgets::menu_frame(&app.palette))
         .phone_sheet(&app.palette)
-        .show(|ui| {
+        .show_sheet(|ui| {
             let owned = app.user_id().is_some_and(|id| playlist.owned_by(id));
             widgets::context_menu_items(
                 ui,
@@ -822,7 +822,7 @@ fn show_card(app: &mut App, ui: &mut egui::Ui, show: &crate::api::models::Show) 
         .id(ui.make_persistent_id(("search-show-menu", &show.uri)))
         .frame(widgets::menu_frame(&app.palette))
         .phone_sheet(&app.palette)
-        .show(|ui| {
+        .show_sheet(|ui| {
             widgets::context_menu_items(ui, app, &show.uri, &show.name, None);
         });
 }

@@ -497,6 +497,11 @@ pub fn menu_width(ui: &mut Ui, min: f32, max: f32) {
 /// closes it. Elsewhere the menu stays where it was asked to open.
 pub trait PhoneSheet {
     fn phone_sheet(self, palette: &Palette) -> Self;
+
+    /// Shows the popup; on the phone its contents scroll inside a sheet
+    /// that stops short of the top of the screen, so a long menu (or one
+    /// with a playlist list opened in it) never runs off the screen.
+    fn show_sheet<R>(self, content: impl FnOnce(&mut Ui) -> R) -> Option<egui::InnerResponse<R>>;
 }
 
 impl PhoneSheet for egui::Popup<'_> {
@@ -515,6 +520,22 @@ impl PhoneSheet for egui::Popup<'_> {
             .width(screen.width())
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .frame(sheet_frame(palette))
+    }
+
+    fn show_sheet<R>(self, content: impl FnOnce(&mut Ui) -> R) -> Option<egui::InnerResponse<R>> {
+        if !super::phone::enabled() {
+            return self.show(content);
+        }
+        // Room above for the dimmed page, which a tap closes the sheet on.
+        let tallest = (super::phone::screen(self.ctx()).height() - 72.0).max(160.0);
+        self.show(|ui| {
+            egui::ScrollArea::vertical()
+                .id_salt("phone-sheet-scroll")
+                .max_height(tallest)
+                .auto_shrink([false, true])
+                .show(ui, content)
+                .inner
+        })
     }
 }
 
@@ -1056,7 +1077,9 @@ fn add_to_playlist_menu(ui: &mut Ui, app: &mut App, items: &[PlayableItem]) {
             let fresh = previous.is_none();
             let mut query = previous.map(|(_, query)| query).unwrap_or_default();
             let field = playlist_picker(ui, app, items, &mut query, None);
-            if fresh {
+            // On the phone a focused field raises the keyboard over the
+            // list; there the filter waits for a tap.
+            if fresh && !super::phone::enabled() {
                 field.request_focus();
             }
             ui.data_mut(|data| data.insert_temp(query_id, (frame, query)));
@@ -1311,7 +1334,13 @@ pub(crate) fn playlist_picker(
     // The popup lays out within last frame's size, so a list a filter has
     // shrunk would stay that short once the filter is cleared. Asking for
     // the full height lets it grow back; it still shrinks to fit its rows.
-    let list_height = 320.0;
+    // On the phone the sheet scrolls as a whole: a second scroll inside it
+    // would fight the finger.
+    let list_height = if super::phone::enabled() {
+        f32::INFINITY
+    } else {
+        320.0
+    };
     let art = app.backend.art().clone();
     // Every row's cover, read in one pass over the library.
     let covers: std::collections::HashMap<String, String> = app
@@ -1330,7 +1359,11 @@ pub(crate) fn playlist_picker(
         egui::ScrollArea::vertical()
             .id_salt("filtered-playlists")
             .max_height(list_height)
-            .min_scrolled_height(list_height),
+            .min_scrolled_height(if list_height.is_finite() {
+                list_height
+            } else {
+                0.0
+            }),
         egui::Vec2b::new(false, true),
         |ui| {
             for (index, (id, name)) in matches.into_iter().enumerate() {
@@ -1380,21 +1413,29 @@ fn picker_row(
     mark: Option<Mark>,
 ) -> (egui::Response, bool) {
     let width = ui.available_width();
-    let (rect, response) = ui.allocate_exact_size(vec2(width, 36.0), Sense::click());
+    // A finger needs a taller row and a bigger cover than a pointer.
+    let (height, side, font) = if super::phone::enabled() {
+        (56.0, 44.0, 16.0)
+    } else {
+        (36.0, 28.0, 13.5)
+    };
+    let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
     if ui.is_rect_visible(rect) {
         if response.hovered() || highlighted {
             ui.painter()
                 .rect_filled(rect, CornerRadius::same(6), palette.surface_hover);
         }
-        let cover_rect =
-            Rect::from_center_size(pos2(rect.left() + 20.0, rect.center().y), Vec2::splat(28.0));
+        let cover_rect = Rect::from_center_size(
+            pos2(rect.left() + 6.0 + side / 2.0, rect.center().y),
+            Vec2::splat(side),
+        );
         cover(ui, cover_rect);
-        let x = cover_rect.right() + 10.0;
+        let x = cover_rect.right() + 12.0;
         let right = rect.right() - if mark.is_some() { 36.0 } else { 10.0 };
         let galley = crate::bidi::layout(
             ui.painter(),
             label,
-            theme::regular(13.5),
+            theme::regular(font),
             palette.text,
             (right - x).max(0.0),
             1,
@@ -2666,7 +2707,7 @@ fn track_row_contents(
             .id(menu_id)
             .frame(menu_frame(&palette))
             .phone_sheet(&palette)
-            .show(|ui| {
+            .show_sheet(|ui| {
                 item_menu_at(
                     ui,
                     app,
@@ -2741,7 +2782,7 @@ fn track_row_contents(
     egui::Popup::context_menu(&response)
         .frame(menu_frame(&palette))
         .phone_sheet(&palette)
-        .show(|ui| {
+        .show_sheet(|ui| {
             // Right-clicking one of several picked rows acts on all of
             // them; on anything else it is the ordinary single-song menu,
             // including a picked row that is the only one picked.

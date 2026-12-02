@@ -740,7 +740,7 @@ fn player_header(app: &mut App, ui: &mut egui::Ui) {
             .id(Id::new("phone-player-menu"))
             .frame(widgets::menu_frame(&palette))
             .phone_sheet(&palette)
-            .show(|ui| widgets::item_menu(ui, app, &item, None, None));
+            .show_sheet(|ui| widgets::item_menu(ui, app, &item, None, None));
     }
     let Some(from) = app.playing_from() else {
         return;
@@ -1080,6 +1080,16 @@ fn device_row(app: &mut App, ui: &mut egui::Ui, now: &NowPlaying) {
 const CARD_LIFT: f32 = 2.0;
 
 fn lyrics_card(app: &mut App, ui: &mut egui::Ui, colour: Color32) {
+    // Spotify shows no card for a song without words, rather than a big
+    // empty one saying so.
+    let wordless = match &app.lyrics {
+        Loadable::Loaded(None) => true,
+        Loadable::Loaded(Some(lyrics)) => lyrics.instrumental,
+        _ => false,
+    };
+    if wordless {
+        return;
+    }
     let palette = app.palette;
     let fill = if colour == palette.surface {
         palette.surface_hover
@@ -1547,7 +1557,10 @@ mod tests {
         let title = open
             .get("Sort by")
             .unwrap_or_else(|| panic!("no sort sheet: {open:?}"));
-        assert!(title.y > 440.0, "the sort sheet is not at the foot: {title:?}");
+        assert!(
+            title.y > 440.0,
+            "the sort sheet is not at the foot: {title:?}"
+        );
         assert_sheet_spans(&ctx, "sort");
         // Closed by a tap above it, then the account menu from the avatar
         // left of the page's title.
@@ -1561,7 +1574,93 @@ mod tests {
             open.contains_key("Settings"),
             "no account menu from the avatar: {open:?}"
         );
+        assert!(
+            !open.contains_key("Keyboard shortcuts"),
+            "a phone has no keyboard shortcuts"
+        );
         assert_sheet_spans(&ctx, "account");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// A sheet taller than the screen stays on it and scrolls: a song's
+    /// menu with its playlist list opened ran off the top, its header and
+    /// first rows out of reach. Opening the list raises no keyboard.
+    #[cfg(feature = "demo")]
+    #[test]
+    fn a_long_sheet_stays_on_the_screen_and_scrolls() {
+        let (mut app, ctx, root) = demo_phone("phone-long-sheet");
+        app.open(Page::Playlist("pl1".into()));
+        for action in std::mem::take(&mut app.actions) {
+            app.apply(action, &ctx);
+        }
+        for _ in 0..3 {
+            frame(&mut app, &ctx, Vec::new());
+        }
+        let shown = text_positions(&frame(&mut app, &ctx, Vec::new()));
+        let song = shown
+            .iter()
+            .filter(|(words, at)| {
+                at.y > 380.0 && at.y < 700.0 && at.x > 50.0 && at.x < 120.0 && words.len() > 2
+            })
+            .min_by(|a, b| a.1.y.total_cmp(&b.1.y))
+            .map(|(_, at)| *at)
+            .unwrap_or_else(|| panic!("no song on the playlist: {shown:?}"));
+        // The row's three dots, at its right end.
+        tap(&mut app, &ctx, egui::pos2(366.0, song.y + 10.0));
+        for _ in 0..2 {
+            frame(&mut app, &ctx, Vec::new());
+        }
+        let open = text_positions(&frame(&mut app, &ctx, Vec::new()));
+        let add = *open.get("Add to playlist").unwrap_or_else(|| {
+            panic!(
+                "no song menu: open {} actions {:?}",
+                egui::Popup::is_any_open(&ctx),
+                app.actions
+            )
+        });
+        tap(&mut app, &ctx, add + vec2(4.0, 6.0));
+        for _ in 0..3 {
+            frame(&mut app, &ctx, Vec::new());
+        }
+        let rects: Vec<Rect> = ctx.memory(|memory| {
+            memory
+                .areas()
+                .visible_layer_ids()
+                .into_iter()
+                .filter(|layer| layer.order == egui::Order::Foreground)
+                .filter_map(|layer| memory.area_rect(layer.id))
+                .collect()
+        });
+        let sheet = rects
+            .iter()
+            .max_by(|a, b| a.height().total_cmp(&b.height()))
+            .unwrap_or_else(|| panic!("no sheet open"));
+        assert!(
+            sheet.top() >= 0.0 && sheet.bottom() <= 881.0,
+            "the sheet runs off the screen: {sheet:?}"
+        );
+        assert!(
+            !ctx.memory(|memory| memory.focused().is_some()),
+            "opening the list focused a field, raising the keyboard"
+        );
+        let before = text_positions(&frame(&mut app, &ctx, Vec::new()));
+        let open_in = before
+            .get("Open in Spotify")
+            .copied()
+            .unwrap_or(egui::pos2(0.0, 2000.0));
+        swipe(&mut app, &ctx, egui::pos2(206.0, 700.0), 300.0);
+        for _ in 0..30 {
+            frame(&mut app, &ctx, Vec::new());
+        }
+        let after = text_positions(&frame(&mut app, &ctx, Vec::new()));
+        let now = after
+            .get("Open in Spotify")
+            .copied()
+            .unwrap_or_else(|| panic!("the sheet closed under a swipe: {after:?}"));
+        assert!(
+            now.y < open_in.y - 100.0 && now.y < 880.0,
+            "a swipe did not scroll the sheet: {open_in:?} then {now:?}"
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -1912,8 +2011,13 @@ mod tests {
         );
 
         app.set_phone_player(true);
+        // A song without words has no lyrics card, as in Spotify.
+        app.lyrics = Loadable::Loaded(None);
         let player = drawn(&mut app, &ctx);
         assert!(player.contains(&title));
+        assert!(!player.iter().any(|text| text == "Lyrics"), "{player:?}");
+        app.lyrics = Loadable::Loaded(Some(crate::demo::sample_lyrics()));
+        let player = drawn(&mut app, &ctx);
         assert!(player.iter().any(|text| text == "Lyrics"), "{player:?}");
         assert!(
             !player.iter().any(|text| text == "Your Library"),

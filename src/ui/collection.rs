@@ -566,7 +566,7 @@ fn more_button(app: &mut App, ui: &mut egui::Ui, actions: &Actions<'_>) {
         egui::Popup::menu(&more)
             .frame(widgets::menu_frame(&palette))
             .phone_sheet(&palette)
-            .show(|ui| {
+            .show_sheet(|ui| {
                 if let Some(seed) = &actions.save_radio {
                     // As narrow as every other item menu.
                     ui.set_min_width(200.0);
