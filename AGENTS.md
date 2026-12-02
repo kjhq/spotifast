@@ -264,7 +264,9 @@ the owner on 2026-12-02; pull-request-only rule added the same day. Agents may, 
 - Push a branch and open a pull request for every change; never push to
   `main` directly. Merge a pull request only when CodeRabbit has approved it
   and Fork CI is green; fix what CodeRabbit raises and ask it to review again
-  until it approves.
+  until it approves. Fork CI does not run when every changed file matches its
+  `paths-ignore` list (`docs/**`, Markdown, `LICENSE`, issue templates); such
+  a pull request needs CodeRabbit's approval only.
 - Push branches to kjhq/spotifast and kjhq/librespot.
 - Install new builds on the owner's Android phone over adb and test them
   (play a track briefly, then pause; never raise the volume).
