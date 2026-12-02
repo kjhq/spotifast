@@ -14031,6 +14031,8 @@ impl App {
                     self.lyrics_line_shown = Some(line);
                 }
             }
+            Action::SetPhonePlayer(open) => self.set_phone_player(open),
+            Action::SetHomeShelves(shelves) => self.home_shelves = shelves,
             Action::FollowLyrics => {
                 self.lyrics_following = true;
                 self.lyrics_line_shown = None;
@@ -25559,6 +25561,20 @@ mod tests {
         assert!(!app.can_go_back());
         assert!(!app.back_pressed());
         assert!(app.actions.is_empty());
+    }
+
+    #[test]
+    fn the_phone_player_and_home_shelves_change_after_drawing() {
+        let mut app = test_app("phone-actions");
+        let ctx = egui::Context::default();
+        app.lyrics_following = false;
+        app.apply(Action::SetPhonePlayer(true), &ctx);
+        assert!(app.phone_player_open);
+        assert!(app.lyrics_following, "a fresh Now Playing follows the song");
+        app.apply(Action::SetPhonePlayer(false), &ctx);
+        assert!(!app.phone_player_open);
+        app.apply(Action::SetHomeShelves(HomeShelves::Music), &ctx);
+        assert_eq!(app.home_shelves, HomeShelves::Music);
     }
 
     #[test]

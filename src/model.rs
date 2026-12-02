@@ -1389,6 +1389,10 @@ pub enum Action {
     /// Show or hide what friends are listening to, in the right panel.
     ToggleFriendsPanel,
     SetLyricsFullscreen(bool),
+    /// Open or close the phone's Now Playing.
+    SetPhonePlayer(bool),
+    /// Pick which of Home's shelves show.
+    SetHomeShelves(HomeShelves),
     LyricsLineShown(Option<usize>),
     FollowLyrics,
     PauseLyricsFollow,

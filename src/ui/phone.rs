@@ -59,7 +59,7 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
             app.palette = palette;
             return;
         }
-        app.phone_player_open = false;
+        app.actions.push(Action::SetPhonePlayer(false));
     }
     tabs(app, ui);
     if let Some(now) = &now {
@@ -368,7 +368,7 @@ fn mini_player(app: &mut App, ui: &mut egui::Ui, now: &NowPlaying) {
                     .rect_filled(filled, CornerRadius::same(1), Color32::WHITE);
             }
             if open.clicked() {
-                app.set_phone_player(true);
+                app.actions.push(Action::SetPhonePlayer(true));
             }
         });
 }
@@ -483,7 +483,7 @@ fn home_header(app: &mut App, ui: &mut egui::Ui) {
             (HomeShelves::Podcasts, gettext(app.locale, "Podcasts")),
         ] {
             if chip(ui, &palette, &label, app.home_shelves == shelves).clicked() {
-                app.home_shelves = shelves;
+                app.actions.push(Action::SetHomeShelves(shelves));
             }
         }
     });
@@ -610,7 +610,7 @@ fn player_header(app: &mut App, ui: &mut egui::Ui) {
     )
     .clicked()
     {
-        app.set_phone_player(false);
+        app.actions.push(Action::SetPhonePlayer(false));
     }
     let Some(from) = app.playing_from() else {
         return;
