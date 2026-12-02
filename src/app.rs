@@ -4440,6 +4440,10 @@ impl App {
         self.resume_track = Some(next);
         self.resume_position_ms = 0;
         self.session_dirty = true;
+        // Lyrics on screen move on to the song now shown.
+        if self.lyrics_shown() {
+            self.request_lyrics();
+        }
         true
     }
 
@@ -30386,6 +30390,50 @@ mod tests {
             !app.track_cache.contains_key("one"),
             "the song left behind can go"
         );
+    }
+
+    #[test]
+    fn stepping_resume_moves_lyrics_on_screen_to_the_next_song() {
+        use crate::api::models::{PlayableItem, PlaylistItem, Track};
+        use crate::model::PagedList;
+        let row = |uri: &str| PlaylistItem {
+            item: Some(PlayableItem::Track(Track {
+                id: Some(uri.rsplit(':').next().unwrap().into()),
+                uri: uri.into(),
+                name: uri.into(),
+                ..Default::default()
+            })),
+            ..Default::default()
+        };
+        for shown in [true, false] {
+            let mut app = headless_app();
+            let ctx = egui::Context::default();
+            store_track(&mut app, "one");
+            store_track(&mut app, "two");
+            app.playlist_pages.insert(
+                "pl1".into(),
+                PlaylistPage {
+                    items: PagedList {
+                        items: vec![row("spotify:track:one"), row("spotify:track:two")],
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+            );
+            app.resume_context = Some("spotify:playlist:pl1".into());
+            app.resume_track = Some("spotify:track:one".into());
+            app.lyrics_uri = Some("spotify:track:one".into());
+            app.lyrics = Loadable::Loaded(None);
+            app.phone_player_open = shown;
+            app.apply(Action::Next, &ctx);
+            assert_eq!(app.resume_track.as_deref(), Some("spotify:track:two"));
+            let expected = if shown {
+                "spotify:track:two"
+            } else {
+                "spotify:track:one"
+            };
+            assert_eq!(app.lyrics_uri.as_deref(), Some(expected), "shown: {shown}");
+        }
     }
 
     #[test]
