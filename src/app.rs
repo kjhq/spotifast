@@ -2407,6 +2407,10 @@ impl App {
         }
         if settled {
             self.intent_track = None;
+            // The song shown may now differ from the one predicted.
+            if self.lyrics_shown() {
+                self.request_lyrics();
+            }
         } else if recheck {
             self.remote_recheck_at = Some(Instant::now() + REMOTE_RECHECK);
         }
@@ -4732,11 +4736,12 @@ impl App {
         }
         self.lyrics_retry_at = None;
         self.lyrics = Loadable::NotLoaded;
-        self.request_lyrics();
+        // Closed meanwhile: the next lyrics view asks afresh.
+        if self.lyrics_shown() {
+            self.request_lyrics();
+        }
     }
 
-    /// Asks for the playing track's lyrics unless they are here or on the
-    /// way. Podcasts have no lyrics to ask for.
     /// Whether lyrics are on screen somewhere, so a new song needs its own.
     fn lyrics_shown(&self) -> bool {
         self.show_lyrics_panel || self.lyrics_fullscreen.is_some() || self.phone_player_open
@@ -4753,6 +4758,8 @@ impl App {
         }
     }
 
+    /// Asks for the playing track's lyrics unless they are here or on the
+    /// way. Podcasts have no lyrics to ask for.
     pub fn request_lyrics(&mut self) {
         let Some(now) = self.now_playing() else {
             return;
@@ -17875,6 +17882,7 @@ mod tests {
             ..Default::default()
         });
         app.local.playback = Playback::Playing;
+        app.show_lyrics_panel = true;
         app.request_lyrics();
         let mut now = Instant::now();
         for wait in LYRICS_RETRIES {
@@ -17901,6 +17909,14 @@ mod tests {
         app.request_lyrics();
         assert!(app.lyrics_retry_at.is_none(), "the next song starts clean");
         assert_eq!(app.lyrics_retries, 0);
+        // Closed before the retry: nothing is asked until lyrics show again.
+        app.lyrics = app.lyrics_failed("503".into(), now);
+        app.show_lyrics_panel = false;
+        app.retry_lyrics_when_due(now + LYRICS_RETRIES[0]);
+        assert!(app.lyrics_retry_at.is_none());
+        assert!(matches!(app.lyrics, Loadable::NotLoaded));
+        app.set_phone_player(true);
+        assert!(matches!(app.lyrics, Loadable::Loading));
         app.backend.shutdown();
     }
 
@@ -21158,6 +21174,29 @@ mod tests {
             app.intent_track.is_none(),
             "the second fresh report settles playback"
         );
+    }
+
+    /// When the device settles on another song than the predicted one, the
+    /// lyrics on screen follow it.
+    #[test]
+    fn lyrics_follow_the_song_a_remote_device_settles_on() {
+        let mut app = headless_app();
+        crate::demo::populate(&mut app);
+        app.local_ready = false;
+        app.frame_now = None;
+        let actual = app.now_playing().expect("the demo plays remotely").uri;
+        app.phone_player_open = true;
+        app.remote_poll_seq = 7;
+        app.expect_track("spotify:track:wanted".into(), 0);
+        app.lyrics_uri = Some("spotify:track:wanted".into());
+        app.lyrics = Loadable::Loading;
+
+        app.reconcile_remote_track_intent(8, Some(actual.as_str()));
+        assert!(app.intent_track.is_some(), "one mismatch is rechecked");
+        app.reconcile_remote_track_intent(9, Some(actual.as_str()));
+        assert!(app.intent_track.is_none());
+        assert_eq!(app.lyrics_uri.as_deref(), Some(actual.as_str()));
+        app.backend.shutdown();
     }
 
     /// Going back cancels Next's speculative destination, even when both
