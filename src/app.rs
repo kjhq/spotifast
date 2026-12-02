@@ -1012,6 +1012,17 @@ const HOME_PODCAST_SHOWS: usize = 8;
 /// endpoint limit is fifty. A shorter page marks the end.
 const RECENTS_PAGE: u32 = 50;
 
+/// Whether music plays once `action` runs, from whether it plays before: for
+/// a batch of media or control commands, which are all turned into actions
+/// before any runs.
+fn playing_after(action: &Action, playing: bool) -> bool {
+    match action {
+        Action::TogglePlay => !playing,
+        Action::PlayContext { .. } | Action::PlaySearch { .. } => true,
+        _ => playing,
+    }
+}
+
 /// Who the desktop's media controls belong to. Links to Spotify, as
 /// `spotify:` URIs or web addresses, are what they may ask Spotifast to open.
 fn media_app() -> fastframe_now_playing::App {
@@ -6014,8 +6025,8 @@ impl App {
         };
         let commands: Vec<ControlCommand> =
             std::mem::take(&mut *queue.lock().unwrap_or_else(|p| p.into_inner()));
-        // Toggles only take effect once the actions run, so each command
-        // sees the state the commands before it in this batch leave.
+        // Actions only take effect once they run, so each command sees the
+        // state the commands before it in this batch leave.
         let mut playing = self.now_playing().is_some_and(|now| now.playing);
         for command in commands {
             let action = match command {
@@ -6053,9 +6064,7 @@ impl App {
                 ControlCommand::RefreshDevices => Some(Action::RefreshDevices),
             };
             if let Some(action) = action {
-                if matches!(action, Action::TogglePlay) {
-                    playing = !playing;
-                }
+                playing = playing_after(&action, playing);
                 self.actions.push(action);
             }
         }
@@ -6077,9 +6086,9 @@ impl App {
     }
 
     fn queue_media_commands(&mut self, commands: Vec<MediaCommand>) {
-        // Toggles only take effect once the actions run, so each command
-        // sees the state the commands before it in this batch leave, as a
-        // pause and a play from one audio-focus blip.
+        // Actions only take effect once they run, so each command sees the
+        // state the commands before it in this batch leave, as a pause and
+        // a play from one audio-focus blip.
         let mut playing = self.now_playing().is_some_and(|now| now.playing);
         for command in commands {
             let action = match command {
@@ -6117,9 +6126,7 @@ impl App {
                 MediaCommand::Quit => Some(Action::Quit),
             };
             if let Some(action) = action {
-                if matches!(action, Action::TogglePlay) {
-                    playing = !playing;
-                }
+                playing = playing_after(&action, playing);
                 self.actions.push(action);
             }
         }
@@ -13669,6 +13676,14 @@ impl App {
                 banner.dismissals = banner.dismissals.saturating_add(1);
                 self.settings_dirty = true;
             }
+            Action::CreatePlaylist { .. } if self.playlist_busy => {
+                // One at a time: the songs kept for a playlist being made
+                // must not go into another's, nor be replaced by them.
+                self.toast_error(gettext(
+                    self.locale,
+                    "Wait for the playlist being made, then try again",
+                ));
+            }
             Action::CreatePlaylist {
                 name,
                 public,
@@ -20483,6 +20498,14 @@ mod tests {
         app.frame_now = Some(playing(false));
         app.queue_media_commands(vec![MediaCommand::Play, MediaCommand::Play]);
         assert_eq!(toggles(&app), 1);
+        // A song started, paused and played again: the play toggles back.
+        app.actions.clear();
+        app.queue_media_commands(vec![
+            MediaCommand::OpenUri("spotify:track:b".into()),
+            MediaCommand::PlayPause,
+            MediaCommand::Play,
+        ]);
+        assert_eq!(toggles(&app), 2);
     }
 
     /// Play on an in-progress episode continues from the place the row or
@@ -32134,6 +32157,38 @@ mod tests {
                 ..
             }) if playlist_id == "mix"
         ));
+    }
+
+    /// A second playlist asked for while one is made is turned away, so the
+    /// first gets its own songs.
+    #[test]
+    fn a_second_playlist_waits_for_the_first() {
+        let mut app = headless_app();
+        app.backend.set_offline(true);
+        let ctx = egui::Context::default();
+        for (name, song) in [("First", "spotify:track:a"), ("Second", "spotify:track:b")] {
+            app.actions.push(Action::CreatePlaylist {
+                name: name.into(),
+                public: false,
+                add_uris: vec![song.into()],
+            });
+            app.apply_actions(&ctx);
+        }
+        app.handle_api(ApiResponse::PlaylistCreated(Ok(Playlist {
+            id: "first".into(),
+            uri: "spotify:playlist:first".into(),
+            name: "First".into(),
+            ..Playlist::default()
+        })));
+        let sent = app.backend.take_playlist_add_requests();
+        assert!(
+            matches!(
+                sent.as_slice(),
+                [ApiRequest::AddToPlaylist { playlist_id, uris, .. }]
+                    if playlist_id == "first" && uris == &["spotify:track:a"]
+            ),
+            "{sent:?}"
+        );
     }
 
     /// Back closing the dialog while the playlist is made keeps its songs.

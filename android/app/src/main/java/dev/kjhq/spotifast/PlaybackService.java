@@ -12,6 +12,7 @@ import android.content.IntentFilter;
 import android.content.pm.ServiceInfo;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.drawable.Icon;
 import android.media.AudioAttributes;
 import android.media.AudioFocusRequest;
 import android.media.AudioManager;
@@ -19,6 +20,7 @@ import android.media.MediaMetadata;
 import android.media.VolumeProvider;
 import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
+import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
@@ -44,6 +46,9 @@ public class PlaybackService extends Service {
     private static final String TAG = "spotifast";
     private static final String CHANNEL = "playback";
     private static final int NOTIFICATION_ID = 1;
+    /** The notification's buttons on Android 12, as intents to this service. */
+    private static final String ACTION_COMMAND = "dev.kjhq.spotifast.COMMAND";
+    private static final String EXTRA_CODE = "code";
 
     // Command codes shared with src/android_media.rs.
     private static final int PLAY = 1;
@@ -161,6 +166,13 @@ public class PlaybackService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        if (intent != null && ACTION_COMMAND.equals(intent.getAction())) {
+            int code = intent.getIntExtra(EXTRA_CODE, 0);
+            if (code == PAUSE || code == STOP) {
+                resumeOnFocus = false;
+            }
+            send(code, 0);
+        }
         startForeground(NOTIFICATION_ID, notification(),
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
         if (latest != null) {
@@ -281,15 +293,39 @@ public class PlaybackService extends Service {
             if (art != null) {
                 builder.setLargeIcon(art);
             }
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+                // Android 13 draws the buttons from the session's state;
+                // Android 12 shows only the notification's own actions.
+                boolean playing = shown.playback == PLAYING;
+                builder.addAction(action(android.R.drawable.ic_media_previous, "Previous", PREVIOUS))
+                        .addAction(playing
+                                ? action(android.R.drawable.ic_media_pause, "Pause", PAUSE)
+                                : action(android.R.drawable.ic_media_play, "Play", PLAY))
+                        .addAction(action(android.R.drawable.ic_media_next, "Next", NEXT))
+                        .setStyle(new Notification.MediaStyle()
+                                .setMediaSession(session.getSessionToken())
+                                .setShowActionsInCompactView(0, 1, 2));
+            }
         } else {
             builder.setContentTitle("Spotifast").setContentText("Nothing playing");
         }
         return builder.build();
     }
 
+    private Notification.Action action(int icon, String title, int code) {
+        PendingIntent intent = PendingIntent.getService(this, code,
+                new Intent(this, PlaybackService.class)
+                        .setAction(ACTION_COMMAND)
+                        .putExtra(EXTRA_CODE, code),
+                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+        return new Notification.Action.Builder(
+                Icon.createWithResource(this, icon), title, intent).build();
+    }
+
     /** Hands the volume keys to another device while it plays, else to the phone. */
     private void routeVolume(Published state) {
         if (state.volume < 0) {
+            cancelLateVolume();
             if (remoteVolume != null) {
                 remoteVolume = null;
                 session.setPlaybackToLocal(new AudioAttributes.Builder()
@@ -300,10 +336,36 @@ public class PlaybackService extends Service {
             return;
         }
         if (remoteVolume == null) {
+            cancelLateVolume();
             remoteVolume = new RemoteVolume(state.volume);
             session.setPlaybackToRemote(remoteVolume);
-        } else if (!remoteVolume.waiting()) {
+        } else if (remoteVolume.waiting()) {
+            // The device's newest level, shown once the key presses settle,
+            // unless another press comes first.
+            cancelLateVolume();
+            RemoteVolume provider = remoteVolume;
+            long pressedAt = provider.changedAt;
+            int volume = state.volume;
+            lateVolume = () -> {
+                lateVolume = null;
+                if (remoteVolume == provider && provider.changedAt == pressedAt) {
+                    provider.setCurrentVolume(volume);
+                }
+            };
+            MAIN.postDelayed(lateVolume, provider.remainingWait());
+        } else {
+            cancelLateVolume();
             remoteVolume.setCurrentVolume(state.volume);
+        }
+    }
+
+    /** A level the device published while a key press was being waited on. */
+    private Runnable lateVolume;
+
+    private void cancelLateVolume() {
+        if (lateVolume != null) {
+            MAIN.removeCallbacks(lateVolume);
+            lateVolume = null;
         }
     }
 
@@ -317,7 +379,11 @@ public class PlaybackService extends Service {
 
         /** A key was pressed moments ago and the device has not caught up yet. */
         boolean waiting() {
-            return SystemClock.elapsedRealtime() - changedAt < 2000;
+            return remainingWait() > 0;
+        }
+
+        long remainingWait() {
+            return Math.max(0, changedAt + 2000 - SystemClock.elapsedRealtime());
         }
 
         @Override
@@ -342,6 +408,10 @@ public class PlaybackService extends Service {
         resumeOnFocus = false;
         if (!focused) {
             focused = audio.requestAudioFocus(focusRequest) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED;
+            if (!focused) {
+                // Refused, as during a call: playing anyway would talk over it.
+                send(PAUSE, 0);
+            }
         }
     }
 

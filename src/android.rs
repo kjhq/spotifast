@@ -75,6 +75,7 @@ fn run(android: AndroidApp) -> eframe::Result<()> {
                 typed: None,
                 keyboard_for: None,
                 password: false,
+                stale: None,
             }))
         }),
     )
@@ -132,6 +133,10 @@ struct Phone {
     keyboard_for: Option<(egui::Id, bool)>,
     /// Whether the focused field, as last drawn, hides what is typed.
     password: bool,
+    /// The keyboard's text from before its last reset, read again until
+    /// Android has applied the reset, so the field before's text does not
+    /// land in the next.
+    stale: Option<String>,
 }
 
 impl Phone {
@@ -171,6 +176,8 @@ impl Phone {
                 TextInputAction::None,
                 options,
             );
+            let before = self.android.text_input_state().text;
+            self.stale = (!before.is_empty()).then_some(before);
             self.android.set_text_input_state(TextInputState::default());
             self.typed = Some(String::new());
             self.keyboard_for = field;
@@ -181,6 +188,13 @@ impl Phone {
             return;
         };
         let text = self.android.text_input_state().text;
+        if let Some(stale) = &self.stale {
+            if text == *stale {
+                ctx.request_repaint_after(std::time::Duration::from_millis(50));
+                return;
+            }
+            self.stale = None;
+        }
         if text != *typed {
             raw_input
                 .events
