@@ -44,10 +44,10 @@ jobs:
           components: rustfmt, clippy
       - name: Formatting
         run: cargo fmt --all --check
-      - uses: awalsh128/cache-apt-pkgs-action@v1
-        with:
-          packages: ${{ env.LINUX_PACKAGES }}
-          version: v1
+      # Plain apt: cache-apt-pkgs-action skips package scripts and lost
+      # libpipewire's pkg-config file, which broke libspa-sys.
+      - name: GUI build dependencies
+        run: sudo apt-get update -q && sudo apt-get install -y -q $LINUX_PACKAGES
       - uses: rui314/setup-mold@v1
       - uses: Swatinem/rust-cache@v2
         with:
@@ -70,17 +70,21 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.98.0
-      - uses: awalsh128/cache-apt-pkgs-action@v1
+      - name: GUI build dependencies
         if: runner.os == 'Linux'
-        with:
-          packages: ${{ env.LINUX_PACKAGES }}
-          version: v1
+        run: sudo apt-get update -q && sudo apt-get install -y -q $LINUX_PACKAGES
       - uses: rui314/setup-mold@v1
         if: runner.os == 'Linux'
       # libprojectM (MilkDrop) reads OpenGL through GLEW on Windows and builds
       # with Ninja inside the MSVC environment; see upstream ci.yml.
-      - name: GLEW for libprojectM
+      - uses: actions/cache@v4
         if: runner.os == 'Windows'
+        id: glew
+        with:
+          path: C:\vcpkg\installed
+          key: vcpkg-glew-x64-windows-static-${{ runner.os }}-v1
+      - name: GLEW for libprojectM
+        if: runner.os == 'Windows' && steps.glew.outputs.cache-hit != 'true'
         run: vcpkg install glew:x64-windows-static
       - uses: ilammy/msvc-dev-cmd@v1
         if: runner.os == 'Windows'
@@ -91,8 +95,11 @@ jobs:
           shared-key: test
           key: ${{ env.VCToolsVersion }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      # No --all-targets: the examples hold no tests and each links the whole
+      # crate again (87 s against 18 s for a warm rebuild). The lint job's
+      # clippy --all-targets still checks that they compile.
       - name: Tests
-        run: cargo test --locked --all-targets --all-features
+        run: cargo test --locked --lib --bins --tests --all-features
 
   android:
     name: android (aarch64)
