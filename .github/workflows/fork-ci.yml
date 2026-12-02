@@ -44,10 +44,10 @@ jobs:
           components: rustfmt, clippy
       - name: Formatting
         run: cargo fmt --all --check
-      - uses: awalsh128/cache-apt-pkgs-action@v1
-        with:
-          packages: ${{ env.LINUX_PACKAGES }}
-          version: v1
+      # Plain apt: cache-apt-pkgs-action skips package scripts and lost
+      # libpipewire's pkg-config file, which broke libspa-sys.
+      - name: GUI build dependencies
+        run: sudo apt-get update -q && sudo apt-get install -y -q $LINUX_PACKAGES
       - uses: rui314/setup-mold@v1
       - uses: Swatinem/rust-cache@v2
         with:
@@ -70,11 +70,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.98.0
-      - uses: awalsh128/cache-apt-pkgs-action@v1
+      - name: GUI build dependencies
         if: runner.os == 'Linux'
-        with:
-          packages: ${{ env.LINUX_PACKAGES }}
-          version: v1
+        run: sudo apt-get update -q && sudo apt-get install -y -q $LINUX_PACKAGES
       - uses: rui314/setup-mold@v1
         if: runner.os == 'Linux'
       # libprojectM (MilkDrop) reads OpenGL through GLEW on Windows and builds
