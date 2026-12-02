@@ -13,6 +13,7 @@ pub mod library;
 pub mod login;
 mod lyrics;
 pub mod new_releases;
+pub(crate) mod phone;
 pub mod player_bar;
 mod prerelease;
 pub mod queue;
@@ -66,6 +67,14 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         toasts(app, ctx, 20.0);
         caption_buttons(ui, &app.palette, app.locale);
         fastframe_titlebar::resize(ui);
+        return;
+    }
+    if phone::enabled() {
+        phone::show(app, ui);
+        devices::popup(app, ctx);
+        dialogs::show(app, ctx);
+        widgets::drag_ghost(ctx, &app.palette, app.locale);
+        toasts(app, ctx, phone::bottom_height(app) + 16.0);
         return;
     }
     #[cfg(feature = "milkdrop")]
@@ -302,7 +311,18 @@ fn page_tint(app: &mut App) -> Option<Color32> {
 }
 
 fn central(app: &mut App, ui: &mut egui::Ui) {
+    page_panel(app, ui, false);
+}
+
+/// The open page under its top bar: the desktop's, or on the phone a slim
+/// one that leaves search to the Search tab.
+pub(crate) fn page_panel(app: &mut App, ui: &mut egui::Ui, phone: bool) {
     let palette = app.palette;
+    let padding = if phone {
+        phone::PAGE_PADDING
+    } else {
+        widgets::PAGE_PADDING
+    };
     let tint = page_tint(app);
     egui::CentralPanel::default()
         .frame(Frame::new().fill(palette.window))
@@ -333,7 +353,11 @@ fn central(app: &mut App, ui: &mut egui::Ui) {
             // colour, which shows as a pale band over a cover's tint; the
             // page casts a shadow under the header instead.
             ui.spacing_mut().scroll.fade.strength = 0.0;
-            topbar::show(app, ui);
+            if phone {
+                phone::top_bar(app, ui);
+            } else {
+                topbar::show(app, ui);
+            }
             // One banner at a time: a song that will not play matters more
             // than a slow app, which waits its turn.
             if app.dialog.is_none() && page != Page::Settings {
@@ -345,6 +369,18 @@ fn central(app: &mut App, ui: &mut egui::Ui) {
                     slow_banner(app, ui);
                 }
             }
+            // The library list scrolls on its own, under its filters.
+            if page == Page::Library {
+                Frame::new()
+                    .inner_margin(Margin {
+                        left: padding as i8 - 4,
+                        right: padding as i8 - 4,
+                        top: 0,
+                        bottom: 0,
+                    })
+                    .show(ui, |ui| sidebar::library_page(app, ui));
+                return;
+            }
             let page_key = page.encode();
             let mut area = egui::ScrollArea::vertical()
                 .id_salt(("page", &page_key))
@@ -355,8 +391,8 @@ fn central(app: &mut App, ui: &mut egui::Ui) {
             let scroll = crate::autoscroll::show(ui, area, egui::Vec2b::new(false, true), |ui| {
                 Frame::new()
                     .inner_margin(Margin {
-                        left: widgets::PAGE_PADDING as i8,
-                        right: widgets::PAGE_PADDING as i8,
+                        left: padding as i8,
+                        right: padding as i8,
                         top: 4,
                         bottom: 48,
                     })
@@ -378,6 +414,7 @@ fn central(app: &mut App, ui: &mut egui::Ui) {
                             Page::Radio(seed) => radio::radio(app, ui, &seed),
                             Page::Queue => queue::page(app, ui),
                             Page::Settings => settings::show(app, ui),
+                            Page::Library => sidebar::library_page(app, ui),
                         }
                     });
                 if app.dialog.is_none() && !app.show_devices {

@@ -763,6 +763,10 @@ pub struct App {
     /// positioned itself at all for this track.
     pub lyrics_line_shown: Option<Option<usize>>,
     pub show_devices: bool,
+    /// The phone's full-screen Now Playing, opened from its mini player.
+    pub phone_player_open: bool,
+    /// Which of Home's shelves show: the phone's chips choose.
+    pub home_shelves: HomeShelves,
     pub toasts: Vec<Toast>,
     pub actions: Vec<Action>,
     volume_before_mute: Option<u8>,
@@ -1518,6 +1522,8 @@ impl App {
             lyrics_following: true,
             lyrics_line_shown: None,
             show_devices: false,
+            phone_player_open: false,
+            home_shelves: HomeShelves::All,
             toasts: Vec::new(),
             actions: Vec::new(),
             volume_before_mute: None,
@@ -3742,7 +3748,7 @@ impl App {
                         }
                         if matches!(self.lyrics, Loadable::Loaded(None) | Loadable::Failed(_)) {
                             self.lyrics = Loadable::NotLoaded;
-                            if self.show_lyrics_panel || self.lyrics_fullscreen.is_some() {
+                            if self.lyrics_shown() {
                                 self.request_lyrics();
                             }
                         }
@@ -3833,7 +3839,8 @@ impl App {
                     self.load_new_release_page(true);
                 }
             }
-            Page::Search => {}
+            // The library list loads with the sidebar's, whatever page is open.
+            Page::Search | Page::Library => {}
             Page::LikedSongs => {
                 if !self.liked_songs.cache_checked {
                     self.ensure_liked_songs();
@@ -4656,7 +4663,7 @@ impl App {
         {
             self.refresh_queue(true);
         }
-        if self.show_lyrics_panel || self.lyrics_fullscreen.is_some() {
+        if self.lyrics_shown() {
             // Fullscreen shows lyrics without the panel flag when the
             // queue column is open; a track change must refresh them.
             self.request_lyrics();
@@ -4726,6 +4733,22 @@ impl App {
 
     /// Asks for the playing track's lyrics unless they are here or on the
     /// way. Podcasts have no lyrics to ask for.
+    /// Whether lyrics are on screen somewhere, so a new song needs its own.
+    fn lyrics_shown(&self) -> bool {
+        self.show_lyrics_panel || self.lyrics_fullscreen.is_some() || self.phone_player_open
+    }
+
+    /// Opens or closes the phone's Now Playing, whose lyrics card follows
+    /// the song from the start.
+    pub(crate) fn set_phone_player(&mut self, open: bool) {
+        self.phone_player_open = open;
+        if open {
+            self.lyrics_following = true;
+            self.lyrics_line_shown = None;
+            self.request_lyrics();
+        }
+    }
+
     pub fn request_lyrics(&mut self) {
         let Some(now) = self.now_playing() else {
             return;
@@ -6753,7 +6776,7 @@ impl App {
                     self.load_new_release_page(false);
                 }
             }
-            Page::Search => {}
+            Page::Search | Page::Library => {}
             Page::LikedSongs => self.ensure_liked_songs(),
             Page::Albums => {
                 if self.network_reachable && !self.library.albums.loaded_once {
@@ -10431,6 +10454,7 @@ impl App {
         }
         self.history_index = self.history.len() - 1;
         self.show_devices = false;
+        self.phone_player_open = false;
         self.ensure_loaded(page.clone());
         self.retain_table_rows(&page);
         self.evict_stale_pages();
@@ -10624,6 +10648,8 @@ impl App {
             self.actions.push(Action::CloseDialog);
         } else if self.show_devices {
             self.show_devices = false;
+        } else if self.phone_player_open {
+            self.phone_player_open = false;
         } else if self.lyrics_fullscreen.is_some() {
             self.actions.push(Action::SetLyricsFullscreen(false));
         } else if self.can_go_back() {

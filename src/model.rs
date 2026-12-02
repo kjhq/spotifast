@@ -127,6 +127,19 @@ pub enum Page {
     Radio(String),
     Queue,
     Settings,
+    /// Your Library as a page: the phone's third tab. The desktop shows it
+    /// in the sidebar instead.
+    Library,
+}
+
+/// Which of Home's shelves show.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HomeShelves {
+    #[default]
+    All,
+    /// Everything but podcasts and episodes.
+    Music,
+    Podcasts,
 }
 
 impl Page {
@@ -148,6 +161,7 @@ impl Page {
             Page::Radio(seed) => format!("radio:{seed}"),
             Page::Queue => "queue".into(),
             Page::Settings => "settings".into(),
+            Page::Library => "library".into(),
         }
     }
 
@@ -164,6 +178,7 @@ impl Page {
             "episodes" => Page::Episodes,
             "queue" => Page::Queue,
             "settings" => Page::Settings,
+            "library" => Page::Library,
             other => {
                 let (kind, id) = other.split_once(':')?;
                 match kind {

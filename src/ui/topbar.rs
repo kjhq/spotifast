@@ -352,185 +352,12 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             ui.ctx().data_mut(|data| data.insert_temp(lead_id(), lead));
             let fit = topbar_fit(search_room, controls, badges(true), badges(false));
             let search_width = fit.search;
-            let id = egui::Id::new("global-search");
-            let before = app.search.query.clone();
-            if app.search.focus_requested {
-                app.search.focus_requested = false;
-                // As in browsers, select the query on focus so typing replaces
-                // it. Apply the selection before the field draws: egui handles
-                // typed text inside `TextEdit::show`, so a character arriving
-                // this frame must already see the selection.
-                let mut state = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
-                let end = app.search.query.chars().count();
-                if end > 0 {
-                    state
-                        .cursor
-                        .set_char_range(Some(egui::text::CCursorRange::two(
-                            egui::text::CCursor::new(0),
-                            egui::text::CCursor::new(end),
-                        )));
-                    state.store(ui.ctx(), id);
-                }
-                ui.memory_mut(|memory| memory.request_focus(id));
-            }
-            let selected = egui::TextEdit::load_state(ui.ctx(), id)
-                .and_then(|state| state.cursor.char_range())
-                .is_some_and(|range| !range.is_empty());
-            let response = super::widgets::search_field(
-                ui,
-                &palette,
-                app.locale,
-                id,
-                &mut app.search.query,
-                &gettext(locale, "What do you want to play?"),
-                search_width,
-            );
-            // Clear empties the field and hands it focus in the same frame.
-            // Neither should leave the page: only typing a query does.
-            let cleared = app.search.query.is_empty() && !before.is_empty();
-            if response.gained_focus() && !cleared && !matches!(app.page(), Page::Search) {
-                app.actions.push(Action::Open(Page::Search));
-            }
-            if app.search.query != before {
-                // Typing over a selection, or emptying the field, starts a
-                // new query rather than editing the last one.
-                if selected || app.search.query.is_empty() {
-                    app.actions.push(Action::EndSearchRun);
-                }
-                app.search.typed_at = Some(std::time::Instant::now());
-                if !cleared && !matches!(app.page(), Page::Search) {
-                    app.actions.push(Action::Open(Page::Search));
-                }
-            }
-            if response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)) {
-                let query = app.search.query.clone();
-                app.actions.push(Action::Search(query));
-            }
-            if response.has_focus() && ui.input(|input| input.key_pressed(egui::Key::Escape)) {
-                response.surrender_focus();
-            }
+            search_box(app, ui, search_width);
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(window_controls.topbar_width);
                 ui.add_space(super::widgets::PAGE_PADDING);
-                // Account.
-                let (name, avatar) = app
-                    .user
-                    .as_ref()
-                    .map(|user| {
-                        (
-                            user.name().to_string(),
-                            pick_image(&user.images, app.art_px(28.0)).map(str::to_string),
-                        )
-                    })
-                    .unwrap_or_default();
-                let (rect, response) =
-                    ui.allocate_exact_size(Vec2::splat(AVATAR_SIZE), Sense::click());
-                let account_label = if name.is_empty() {
-                    gettext(locale, "Account")
-                } else {
-                    name.as_str().into()
-                };
-                response.widget_info(|| {
-                    egui::WidgetInfo::labeled(
-                        egui::WidgetType::Button,
-                        ui.is_enabled(),
-                        &account_label,
-                    )
-                });
-                if ui.is_rect_visible(rect) {
-                    let fill = if response.hovered() || response.has_focus() {
-                        palette.surface_hover
-                    } else {
-                        palette.surface
-                    };
-                    ui.painter().circle_filled(rect.center(), 18.0, fill);
-                    let inner = egui::Rect::from_center_size(rect.center(), Vec2::splat(28.0));
-                    match avatar.as_deref() {
-                        Some(url) => super::widgets::paint_cover(
-                            ui,
-                            &palette,
-                            Some(url),
-                            inner,
-                            14.0,
-                            Icon::User,
-                            Some(app.backend.art()),
-                        ),
-                        None => {
-                            let initial = name
-                                .chars()
-                                .next()
-                                .unwrap_or('?')
-                                .to_uppercase()
-                                .to_string();
-                            ui.painter()
-                                .circle_filled(inner.center(), 14.0, palette.accent);
-                            ui.painter().text(
-                                inner.center(),
-                                egui::Align2::CENTER_CENTER,
-                                initial,
-                                theme::bold(13.0),
-                                palette.on_accent,
-                            );
-                        }
-                    }
-                }
-                theme::focus_ring(ui, &response);
-                let response = response.on_hover_text(&name);
-                egui::Popup::menu(&response)
-                    .frame(super::widgets::menu_frame(&palette))
-                    .align(egui::RectAlign::BOTTOM_END)
-                    .show(|ui| {
-                        ui.set_width(200.0);
-                        ui.add_space(4.0);
-                        // The plan sits right under the name, as one block:
-                        // a row of its own each would put a control's height
-                        // between them (#1038).
-                        ui.horizontal(|ui| {
-                            ui.add_space(10.0);
-                            ui.vertical(|ui| {
-                                ui.spacing_mut().item_spacing.y = 2.0;
-                                theme::text(ui, &name, theme::semibold(14.0), palette.text);
-                                if let Some(product) =
-                                    app.user.as_ref().and_then(|user| user.product.clone())
-                                {
-                                    theme::text(
-                                        ui,
-                                        capitalize(&product),
-                                        theme::regular(12.0),
-                                        palette.secondary,
-                                    );
-                                }
-                            });
-                        });
-                        super::widgets::menu_separator(ui, &palette);
-                        if super::widgets::menu_item(
-                            ui,
-                            &palette,
-                            Some(Icon::Settings),
-                            &gettext(locale, "Settings"),
-                        ) {
-                            app.actions.push(Action::Open(Page::Settings));
-                        }
-                        if super::widgets::menu_item(
-                            ui,
-                            &palette,
-                            Some(Icon::Info),
-                            &gettext(locale, "Keyboard shortcuts"),
-                        ) {
-                            app.actions
-                                .push(Action::ShowDialog(crate::model::Dialog::Shortcuts));
-                        }
-                        super::widgets::menu_separator(ui, &palette);
-                        if super::widgets::menu_item(
-                            ui,
-                            &palette,
-                            Some(Icon::LogOut),
-                            &gettext(locale, "Sign out"),
-                        ) {
-                            app.actions.push(Action::SignOut);
-                        }
-                    });
+                account_button(app, ui);
                 if !app.network_reachable {
                     ui.add_space(4.0);
                     let (rect, response) =
@@ -666,6 +493,187 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             });
         },
     );
+}
+
+/// The search field, `width` wide: focusing or typing opens Search, Enter
+/// searches. The desktop's top bar and the phone's Search page share it.
+pub(crate) fn search_box(app: &mut App, ui: &mut egui::Ui, width: f32) {
+    let palette = app.palette;
+    let locale = app.locale;
+    let search_width = width;
+    let id = egui::Id::new("global-search");
+    let before = app.search.query.clone();
+    if app.search.focus_requested {
+        app.search.focus_requested = false;
+        // As in browsers, select the query on focus so typing replaces
+        // it. Apply the selection before the field draws: egui handles
+        // typed text inside `TextEdit::show`, so a character arriving
+        // this frame must already see the selection.
+        let mut state = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
+        let end = app.search.query.chars().count();
+        if end > 0 {
+            state
+                .cursor
+                .set_char_range(Some(egui::text::CCursorRange::two(
+                    egui::text::CCursor::new(0),
+                    egui::text::CCursor::new(end),
+                )));
+            state.store(ui.ctx(), id);
+        }
+        ui.memory_mut(|memory| memory.request_focus(id));
+    }
+    let selected = egui::TextEdit::load_state(ui.ctx(), id)
+        .and_then(|state| state.cursor.char_range())
+        .is_some_and(|range| !range.is_empty());
+    let response = super::widgets::search_field(
+        ui,
+        &palette,
+        app.locale,
+        id,
+        &mut app.search.query,
+        &gettext(locale, "What do you want to play?"),
+        search_width,
+    );
+    // Clear empties the field and hands it focus in the same frame.
+    // Neither should leave the page: only typing a query does.
+    let cleared = app.search.query.is_empty() && !before.is_empty();
+    if response.gained_focus() && !cleared && !matches!(app.page(), Page::Search) {
+        app.actions.push(Action::Open(Page::Search));
+    }
+    if app.search.query != before {
+        // Typing over a selection, or emptying the field, starts a
+        // new query rather than editing the last one.
+        if selected || app.search.query.is_empty() {
+            app.actions.push(Action::EndSearchRun);
+        }
+        app.search.typed_at = Some(std::time::Instant::now());
+        if !cleared && !matches!(app.page(), Page::Search) {
+            app.actions.push(Action::Open(Page::Search));
+        }
+    }
+    if response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)) {
+        let query = app.search.query.clone();
+        app.actions.push(Action::Search(query));
+    }
+    if response.has_focus() && ui.input(|input| input.key_pressed(egui::Key::Escape)) {
+        response.surrender_focus();
+    }
+}
+
+/// The account's avatar, which opens the account menu (settings, sign out).
+pub(crate) fn account_button(app: &mut App, ui: &mut egui::Ui) {
+    let palette = app.palette;
+    let locale = app.locale;
+    let (name, avatar) = app
+        .user
+        .as_ref()
+        .map(|user| {
+            (
+                user.name().to_string(),
+                pick_image(&user.images, app.art_px(28.0)).map(str::to_string),
+            )
+        })
+        .unwrap_or_default();
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(AVATAR_SIZE), Sense::click());
+    let account_label = if name.is_empty() {
+        gettext(locale, "Account")
+    } else {
+        name.as_str().into()
+    };
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), &account_label)
+    });
+    if ui.is_rect_visible(rect) {
+        let fill = if response.hovered() || response.has_focus() {
+            palette.surface_hover
+        } else {
+            palette.surface
+        };
+        ui.painter().circle_filled(rect.center(), 18.0, fill);
+        let inner = egui::Rect::from_center_size(rect.center(), Vec2::splat(28.0));
+        match avatar.as_deref() {
+            Some(url) => super::widgets::paint_cover(
+                ui,
+                &palette,
+                Some(url),
+                inner,
+                14.0,
+                Icon::User,
+                Some(app.backend.art()),
+            ),
+            None => {
+                let initial = name
+                    .chars()
+                    .next()
+                    .unwrap_or('?')
+                    .to_uppercase()
+                    .to_string();
+                ui.painter()
+                    .circle_filled(inner.center(), 14.0, palette.accent);
+                ui.painter().text(
+                    inner.center(),
+                    egui::Align2::CENTER_CENTER,
+                    initial,
+                    theme::bold(13.0),
+                    palette.on_accent,
+                );
+            }
+        }
+    }
+    theme::focus_ring(ui, &response);
+    let response = response.on_hover_text(&name);
+    egui::Popup::menu(&response)
+        .frame(super::widgets::menu_frame(&palette))
+        .align(egui::RectAlign::BOTTOM_END)
+        .show(|ui| {
+            ui.set_width(200.0);
+            ui.add_space(4.0);
+            // The plan sits right under the name, as one block:
+            // a row of its own each would put a control's height
+            // between them (#1038).
+            ui.horizontal(|ui| {
+                ui.add_space(10.0);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    theme::text(ui, &name, theme::semibold(14.0), palette.text);
+                    if let Some(product) = app.user.as_ref().and_then(|user| user.product.clone()) {
+                        theme::text(
+                            ui,
+                            capitalize(&product),
+                            theme::regular(12.0),
+                            palette.secondary,
+                        );
+                    }
+                });
+            });
+            super::widgets::menu_separator(ui, &palette);
+            if super::widgets::menu_item(
+                ui,
+                &palette,
+                Some(Icon::Settings),
+                &gettext(locale, "Settings"),
+            ) {
+                app.actions.push(Action::Open(Page::Settings));
+            }
+            if super::widgets::menu_item(
+                ui,
+                &palette,
+                Some(Icon::Info),
+                &gettext(locale, "Keyboard shortcuts"),
+            ) {
+                app.actions
+                    .push(Action::ShowDialog(crate::model::Dialog::Shortcuts));
+            }
+            super::widgets::menu_separator(ui, &palette);
+            if super::widgets::menu_item(
+                ui,
+                &palette,
+                Some(Icon::LogOut),
+                &gettext(locale, "Sign out"),
+            ) {
+                app.actions.push(Action::SignOut);
+            }
+        });
 }
 
 fn capitalize(text: &str) -> String {

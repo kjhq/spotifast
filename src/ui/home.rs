@@ -7,7 +7,7 @@ use egui::{CornerRadius, Rect, Sense, Vec2, pos2, vec2};
 use crate::api::models::{Album, Episode, PlayableItem, Playlist, Show, pick_image};
 use crate::app::App;
 use crate::i18n::gettext;
-use crate::model::{Action, Loadable, Page, RowContext, TopPeriod};
+use crate::model::{Action, HomeShelves, Loadable, Page, RowContext, TopPeriod};
 use crate::theme::{self, Icon};
 
 use super::widgets::{self, TrackRow};
@@ -39,24 +39,34 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         });
         return;
     }
-    ui.add_space(6.0);
-    let greeting = crate::util::greeting(app.locale);
-    theme::text(ui, greeting.as_ref(), theme::bold(30.0), palette.text);
-    ui.add_space(12.0);
-    quick_access(app, ui);
-    ui.add_space(16.0);
-
-    if app.settings.home.made_for_you.visible {
-        made_for_you(app, ui);
-        top_mixes(app, ui);
+    // The phone's Home starts with its filter chips instead of a greeting.
+    if !super::phone::enabled() {
+        ui.add_space(6.0);
+        let greeting = crate::util::greeting(app.locale);
+        theme::text(ui, greeting.as_ref(), theme::bold(30.0), palette.text);
+        ui.add_space(12.0);
     }
-    new_releases(app, ui);
-    recently_played(app, ui);
-    podcasts(app, ui);
-    top_artists(app, ui);
-    top_tracks(app, ui);
-    if app.settings.home.recommendations.visible {
-        recommendations(app, ui);
+    let music = app.home_shelves != HomeShelves::Podcasts;
+    let podcast_shelf = app.home_shelves != HomeShelves::Music;
+    if music {
+        quick_access(app, ui);
+        ui.add_space(16.0);
+        if app.settings.home.made_for_you.visible {
+            made_for_you(app, ui);
+            top_mixes(app, ui);
+        }
+        new_releases(app, ui);
+        recently_played(app, ui);
+    }
+    if podcast_shelf {
+        podcasts(app, ui);
+    }
+    if music {
+        top_artists(app, ui);
+        top_tracks(app, ui);
+        if app.settings.home.recommendations.visible {
+            recommendations(app, ui);
+        }
     }
 }
 
@@ -194,7 +204,10 @@ fn quick_access(app: &mut App, ui: &mut egui::Ui) {
     let tiles = quick_access_tiles(app);
     let available = ui.available_width();
     let columns = ((available / 300.0).floor() as usize).clamp(2, 4);
-    let gap = 10.0;
+    // Spotify's phone tiles: shorter, with a name that may take two lines.
+    let phone = super::phone::enabled();
+    let tile_height = if phone { 56.0 } else { TILE_HEIGHT };
+    let gap = if phone { 8.0 } else { 10.0 };
     let tile_width = (available - gap * (columns as f32 - 1.0)) / columns as f32;
     let rows = tiles.len().div_ceil(columns);
     for row in 0..rows {
@@ -214,7 +227,7 @@ fn quick_access(app: &mut App, ui: &mut egui::Ui) {
                     break;
                 };
                 let (rect, response) =
-                    ui.allocate_exact_size(vec2(tile_width, TILE_HEIGHT), Sense::click());
+                    ui.allocate_exact_size(vec2(tile_width, tile_height), Sense::click());
                 if ui.is_rect_visible(rect) {
                     let hovered = ui.rect_contains_pointer(rect);
                     let fill = if hovered {
@@ -223,7 +236,7 @@ fn quick_access(app: &mut App, ui: &mut egui::Ui) {
                         palette.surface
                     };
                     ui.painter().rect_filled(rect, CornerRadius::same(6), fill);
-                    let cover = Rect::from_min_size(rect.min, Vec2::splat(TILE_HEIGHT));
+                    let cover = Rect::from_min_size(rect.min, Vec2::splat(tile_height));
                     if *liked {
                         super::sidebar::liked_cover(ui, cover, 6.0);
                     } else {
@@ -242,15 +255,19 @@ fn quick_access(app: &mut App, ui: &mut egui::Ui) {
                         pos2(cover.right() + 12.0, rect.top()),
                         pos2(rect.right() - play_room, rect.bottom()),
                     );
-                    crate::bidi::paint_line(
-                        &ui.painter().with_clip_rect(text_rect),
-                        text_rect.left(),
-                        text_rect.right(),
-                        rect.center().y,
-                        name,
-                        theme::bold(14.5),
-                        palette.text,
-                    );
+                    if phone {
+                        paint_two_lines(ui, text_rect, name, palette.text);
+                    } else {
+                        crate::bidi::paint_line(
+                            &ui.painter().with_clip_rect(text_rect),
+                            text_rect.left(),
+                            text_rect.right(),
+                            rect.center().y,
+                            name,
+                            theme::bold(14.5),
+                            palette.text,
+                        );
+                    }
                     if hovered && let Some(uri) = uri {
                         let context_here =
                             app.playing_context_uri().as_deref() == Some(uri.as_str());
@@ -322,6 +339,20 @@ fn quick_access(app: &mut App, ui: &mut egui::Ui) {
             }
         });
     }
+}
+
+/// A phone tile's name: up to two lines, centred on the tile, ending in an
+/// ellipsis when it runs longer.
+fn paint_two_lines(ui: &egui::Ui, rect: Rect, text: &str, colour: egui::Color32) {
+    let mut job =
+        egui::text::LayoutJob::simple(text.to_owned(), theme::bold(13.0), colour, rect.width());
+    job.wrap.max_rows = 2;
+    job.wrap.break_anywhere = false;
+    let galley = ui.painter().layout_job(job);
+    let top = rect.center().y - galley.size().y / 2.0;
+    ui.painter()
+        .with_clip_rect(rect)
+        .galley(pos2(rect.left(), top), galley, colour);
 }
 
 /// Renders session Home cards or approximate fallback cards in the same shelf.

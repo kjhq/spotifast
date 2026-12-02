@@ -574,7 +574,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         if let Some(rect) = art_rect.filter(|_| !floating_art) {
             reserve_expanded_art(ui, rect);
         }
-        contents(app, ui, art_rect.filter(|_| floating_art));
+        contents(app, ui, art_rect.filter(|_| floating_art), false);
         if let Some(rect) = art_rect {
             if floating_art {
                 paint_grid_art_mask(app, ui, rect);
@@ -1031,40 +1031,51 @@ fn nav_row(
 
 /// Draw Library navigation, shelf controls, search, and the visible rows.
 /// Playlist ownership and text filters are applied before ordering and pin placement.
-fn contents(app: &mut App, ui: &mut egui::Ui, grid_art: Option<Rect>) {
+/// Your Library as the phone's page of its own: the sidebar's filters, sort
+/// and list, under a large heading and the account's avatar, without the
+/// Home and Search rows the phone's tabs replace.
+pub(crate) fn library_page(app: &mut App, ui: &mut egui::Ui) {
+    contents(app, ui, None, true);
+}
+
+fn contents(app: &mut App, ui: &mut egui::Ui, grid_art: Option<Rect>, phone: bool) {
     let palette = app.palette;
     let page = app.page().clone();
     let locale = app.locale;
+    // Finger-sized on the phone.
+    let header_icon = if phone { 21.0 } else { 16.0 };
     ui.add_space(4.0);
-    if nav_row(
-        ui,
-        &palette,
-        Icon::House,
-        &gettext(locale, "Home"),
-        page == Page::Home,
-    )
-    .clicked()
-    {
-        app.actions.push(Action::Open(Page::Home));
+    if !phone {
+        if nav_row(
+            ui,
+            &palette,
+            Icon::House,
+            &gettext(locale, "Home"),
+            page == Page::Home,
+        )
+        .clicked()
+        {
+            app.actions.push(Action::Open(Page::Home));
+        }
+        if nav_row(
+            ui,
+            &palette,
+            Icon::Search,
+            &gettext(locale, "Search"),
+            page == Page::Search,
+        )
+        .clicked()
+        {
+            app.actions.push(Action::FocusSearch);
+        }
+        ui.add_space(10.0);
+        ui.painter().hline(
+            ui.max_rect().x_range().shrink(4.0),
+            ui.cursor().top(),
+            egui::Stroke::new(1.0, palette.outline),
+        );
+        ui.add_space(10.0);
     }
-    if nav_row(
-        ui,
-        &palette,
-        Icon::Search,
-        &gettext(locale, "Search"),
-        page == Page::Search,
-    )
-    .clicked()
-    {
-        app.actions.push(Action::FocusSearch);
-    }
-    ui.add_space(10.0);
-    ui.painter().hline(
-        ui.max_rect().x_range().shrink(4.0),
-        ui.cursor().top(),
-        egui::Stroke::new(1.0, palette.outline),
-    );
-    ui.add_space(10.0);
 
     let filter_id = egui::Id::new("sidebar-filter");
     let mut filter = ui
@@ -1078,23 +1089,29 @@ fn contents(app: &mut App, ui: &mut egui::Ui, grid_art: Option<Rect>) {
     let mut focus_search = false;
 
     ui.horizontal(|ui| {
-        ui.add_space(6.0);
-        theme::icon(ui, Icon::Library, 22.0, palette.secondary);
-        ui.add_space(2.0);
+        if phone {
+            super::topbar::account_button(app, ui);
+            ui.add_space(4.0);
+        } else {
+            ui.add_space(6.0);
+            theme::icon(ui, Icon::Library, 22.0, palette.secondary);
+            ui.add_space(2.0);
+        }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
-            if theme::icon_button(
-                ui,
-                Icon::PanelLeft,
-                16.0,
-                palette.secondary,
-                palette.text,
-                super::keys::platform_shortcut(
-                    &gettext(locale, "Hide sidebar (Ctrl+B)"),
-                    &gettext(locale, "Hide sidebar (Cmd+B)"),
-                ),
-            )
-            .clicked()
+            if !phone
+                && theme::icon_button(
+                    ui,
+                    Icon::PanelLeft,
+                    header_icon,
+                    palette.secondary,
+                    palette.text,
+                    super::keys::platform_shortcut(
+                        &gettext(locale, "Hide sidebar (Ctrl+B)"),
+                        &gettext(locale, "Hide sidebar (Cmd+B)"),
+                    ),
+                )
+                .clicked()
             {
                 app.actions.push(Action::ToggleSidebar);
             }
@@ -1104,7 +1121,15 @@ fn contents(app: &mut App, ui: &mut egui::Ui, grid_art: Option<Rect>) {
             } else {
                 (Icon::LayoutGrid, gettext(locale, "Show as grid"))
             };
-            if theme::icon_button(ui, icon, 16.0, palette.secondary, palette.text, &label).clicked()
+            if theme::icon_button(
+                ui,
+                icon,
+                header_icon,
+                palette.secondary,
+                palette.text,
+                &label,
+            )
+            .clicked()
             {
                 app.actions.push(Action::SetLibraryGrid(!grid));
             }
@@ -1112,7 +1137,7 @@ fn contents(app: &mut App, ui: &mut egui::Ui, grid_art: Option<Rect>) {
             if theme::icon_button(
                 ui,
                 Icon::Plus,
-                16.0,
+                header_icon,
                 palette.secondary,
                 palette.text,
                 &gettext(locale, "Create a playlist"),
@@ -1128,7 +1153,7 @@ fn contents(app: &mut App, ui: &mut egui::Ui, grid_art: Option<Rect>) {
             if theme::icon_button(
                 ui,
                 Icon::Search,
-                16.0,
+                header_icon,
                 palette.secondary,
                 palette.text,
                 &gettext(locale, "Search Your Library"),
@@ -1147,9 +1172,18 @@ fn contents(app: &mut App, ui: &mut egui::Ui, grid_art: Option<Rect>) {
             // to them in the narrowest sidebar, where the icon still names
             // the section.
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                let heading = gettext(locale, "Library");
+                let heading = if phone {
+                    gettext(locale, "Your Library")
+                } else {
+                    gettext(locale, "Library")
+                };
                 let room = ui.available_width() - 6.0;
-                let fits = [15.0, 14.0, 13.0].into_iter().find(|&size| {
+                let sizes: &[f32] = if phone {
+                    &[21.0, 18.0, 15.0]
+                } else {
+                    &[15.0, 14.0, 13.0]
+                };
+                let fits = sizes.iter().copied().find(|&size| {
                     ui.painter()
                         .layout_no_wrap(heading.to_string(), theme::bold(size), palette.text)
                         .size()
