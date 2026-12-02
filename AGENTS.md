@@ -258,15 +258,19 @@ was forgotten once already.
 
 ## Standing authority
 
-This fork (kjhq/spotifast, default branch `mine`) is a personal build. Set by
+This fork (kjhq/spotifast, default branch `main`) is a personal build. Set by
 the owner on 2026-12-02. Agents may, without asking:
 
-- Merge finished work into `mine` and push it, after local checks pass
+- Merge finished work into `main` and push it, after local checks pass
   (fmt, clippy, tests). No pull requests needed.
 - Push branches to kjhq/spotifast and kjhq/librespot.
 - Install new builds on the owner's Android phone over adb and test them
   (play a track briefly, then pause; never raise the volume).
-- Merge new upstream commits from crmne/spotifast into `mine` when checks pass.
+- Merge new upstream commits from crmne/spotifast into `main` when checks pass.
+
+CI is `.github/workflows/fork-ci.yml`. Upstream's CI and Packaging workflows
+stay in the tree unchanged, so upstream merges apply cleanly, but are
+disabled in the repository's Actions settings.
 
 Still ask first: force-push, deleting branches or releases, repository
 settings, anything that publishes a release.

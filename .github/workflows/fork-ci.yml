@@ -1,0 +1,118 @@
+# CI for the kjhq fork. Upstream's ci.yml and packaging.yml stay in the tree
+# untouched (so upstream merges never conflict) but are disabled in the
+# repository's Actions settings; this file replaces them.
+#
+# Built for speed: every job runs in parallel, nothing builds twice in one
+# job, no debug info (faster links, smaller caches), mold on Linux, and the
+# Rust cache is saved from main only so it never thrashes. Docs-only pushes
+# skip CI entirely.
+name: Fork CI
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['docs/**', '**/*.md', 'LICENSE', '.github/ISSUE_TEMPLATE/**']
+  pull_request:
+    paths-ignore: ['docs/**', '**/*.md', 'LICENSE', '.github/ISSUE_TEMPLATE/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fork-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+  CARGO_NET_RETRY: 10
+  RUST_BACKTRACE: short
+  LINUX_PACKAGES: libasound2-dev libpipewire-0.3-dev libxkbcommon-dev libwayland-dev libgl1-mesa-dev cmake libclang-dev
+
+jobs:
+  lint:
+    name: fmt + clippy
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.98.0
+        with:
+          components: rustfmt, clippy
+      - name: Formatting
+        run: cargo fmt --all --check
+      - uses: awalsh128/cache-apt-pkgs-action@v1
+        with:
+          packages: ${{ env.LINUX_PACKAGES }}
+          version: v1
+      - uses: rui314/setup-mold@v1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: lint
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # All features is a superset of the default build, so one pass covers both.
+      - name: Clippy
+        run: cargo clippy --locked --all-targets --all-features -- -D warnings
+
+  test:
+    name: test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    env:
+      CMAKE_GENERATOR: Ninja
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.98.0
+      - uses: awalsh128/cache-apt-pkgs-action@v1
+        if: runner.os == 'Linux'
+        with:
+          packages: ${{ env.LINUX_PACKAGES }}
+          version: v1
+      - uses: rui314/setup-mold@v1
+        if: runner.os == 'Linux'
+      # libprojectM (MilkDrop) reads OpenGL through GLEW on Windows and builds
+      # with Ninja inside the MSVC environment; see upstream ci.yml.
+      - name: GLEW for libprojectM
+        if: runner.os == 'Windows'
+        run: vcpkg install glew:x64-windows-static
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: runner.os == 'Windows'
+      # projectm-sys's cached CMake build remembers the MSVC compiler path, so
+      # the MSVC version is part of the Windows cache key.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: test
+          key: ${{ env.VCToolsVersion }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Tests
+        run: cargo test --locked --all-targets --all-features
+
+  android:
+    name: android (aarch64)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.98.0
+        with:
+          targets: aarch64-linux-android
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: android
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Clippy for Android
+        run: |
+          tc="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export CC_aarch64_linux_android="$tc/aarch64-linux-android31-clang"
+          export CXX_aarch64_linux_android="$tc/aarch64-linux-android31-clang++"
+          export AR_aarch64_linux_android="$tc/llvm-ar"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$tc/aarch64-linux-android31-clang"
+          cargo clippy --locked --lib --target aarch64-linux-android --no-default-features -- -D warnings
