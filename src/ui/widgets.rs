@@ -1933,6 +1933,9 @@ pub const PHONE_ROW_HEIGHT: f32 = 64.0;
 pub struct TrackRow<'a> {
     pub index: usize,
     pub number: Option<usize>,
+    /// Shows the number on the phone too, as Spotify ranks an artist's
+    /// popular songs; other phone lists leave numbers off.
+    pub ranked: bool,
     pub item: &'a PlayableItem,
     pub context: &'a RowContext,
     pub show_cover: bool,
@@ -2024,7 +2027,7 @@ fn columns(width: f32, row: &TrackRow<'_>) -> Columns {
         // Spotify's phone rows: the cover, the song and its artists, the
         // saved mark and the menu. Numbers, dates and lengths stay off.
         return Columns {
-            number: 0.0,
+            number: if row.ranked { 28.0 } else { 0.0 },
             cover: if row.show_cover { 60.0 } else { 0.0 },
             album: 0.0,
             added_by: 0.0,
@@ -2252,11 +2255,20 @@ fn track_row_contents(
                 palette.secondary
             };
             let label = row.number.unwrap_or(row.index + 1).to_string();
+            // The phone's rank stands at the page's margin, as Spotify's.
+            let (at, align) = if phone {
+                (
+                    pos2(cell.left() + 2.0, cell.center().y),
+                    egui::Align2::LEFT_CENTER,
+                )
+            } else {
+                (cell.center(), egui::Align2::CENTER_CENTER)
+            };
             painter.text(
-                cell.center(),
-                egui::Align2::CENTER_CENTER,
+                at,
+                align,
                 label,
-                theme::regular(14.0),
+                theme::regular(if phone { 16.0 } else { 14.0 }),
                 color,
             );
         }
@@ -5291,6 +5303,7 @@ mod tests {
                                 TrackRow {
                                     index: 0,
                                     number: Some(1),
+                                    ranked: false,
                                     item: &item,
                                     context: &context,
                                     show_cover: false,

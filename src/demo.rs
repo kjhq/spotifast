@@ -4859,6 +4859,7 @@ mod tests {
                             TrackRow {
                                 index,
                                 number: Some(index + 1),
+                                ranked: false,
                                 item: &item,
                                 context: &context,
                                 show_cover: false,
@@ -4967,6 +4968,7 @@ mod tests {
                                 TrackRow {
                                     index,
                                     number: Some(index + 1),
+                                    ranked: false,
                                     item: &item,
                                     context: &context,
                                     show_cover: false,
@@ -5090,6 +5092,7 @@ mod tests {
                             TrackRow {
                                 index: 0,
                                 number: Some(1),
+                                ranked: false,
                                 item: &item,
                                 context,
                                 show_cover: false,
@@ -6591,6 +6594,7 @@ mod tests {
                     TrackRow {
                         index: count,
                         number: Some(count),
+                        ranked: false,
                         item: &item,
                         context: &context,
                         show_cover: false,

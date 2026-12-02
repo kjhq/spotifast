@@ -418,6 +418,7 @@ fn contents(app: &mut App, ui: &mut egui::Ui, compact: bool) {
             TrackRow {
                 index: 0,
                 number: Some(1),
+                ranked: false,
                 item: current,
                 context: &context,
                 show_cover: true,
@@ -685,6 +686,7 @@ fn recents_contents(app: &mut App, ui: &mut egui::Ui) {
             TrackRow {
                 index,
                 number: None,
+                ranked: false,
                 item: &item,
                 context: &context,
                 show_cover: true,
@@ -750,6 +752,7 @@ fn queue_row(app: &mut App, ui: &mut egui::Ui, index: usize, compact: bool, shif
         TrackRow {
             index,
             number: Some(index + 1),
+            ranked: false,
             item: &item,
             context: &RowContext::Queue,
             show_cover: true,

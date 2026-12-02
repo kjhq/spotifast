@@ -1174,6 +1174,7 @@ fn table_contents(app: &mut App, ui: &mut egui::Ui, table: Table<'_>) {
                     actual_index
                 },
                 number: Some(if sorted { row + 1 } else { actual_index + 1 }),
+                ranked: false,
                 item,
                 context: &context,
                 show_cover,

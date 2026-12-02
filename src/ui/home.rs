@@ -916,6 +916,7 @@ fn track_list(
             TrackRow {
                 index,
                 number: None,
+                ranked: false,
                 item: &item,
                 context: &context,
                 show_cover: !app.settings.tracklist_compact,
@@ -995,6 +996,7 @@ fn top_tracks(app: &mut App, ui: &mut egui::Ui) {
             TrackRow {
                 index,
                 number: None,
+                ranked: false,
                 item: &item,
                 context: &context,
                 show_cover: !app.settings.tracklist_compact,

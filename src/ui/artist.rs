@@ -55,6 +55,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, id: &str) {
                                 TrackRow {
                                     index,
                                     number: Some(index + 1),
+                                    ranked: true,
                                     item,
                                     context: &context,
                                     show_cover: !app.settings.tracklist_compact,
@@ -456,6 +457,10 @@ fn artist_hero(app: &mut App, ui: &mut egui::Ui, artist: &Artist, preview: Optio
         false,
         HeroArt::of(app),
     );
+    if super::phone::enabled() {
+        phone_header(app, ui, &artist.name, &images, &byline);
+        return;
+    }
     hero(
         app,
         ui,
@@ -471,6 +476,83 @@ fn artist_hero(app: &mut App, ui: &mut egui::Ui, artist: &Artist, preview: Optio
             round: true,
         },
     );
+}
+
+/// Spotify's phone artist page: the photo across the whole width, the name
+/// large over its foot, and the listeners under it.
+fn phone_header(
+    app: &mut App,
+    ui: &mut egui::Ui,
+    name: &str,
+    images: &super::collection::HeroImages<'_>,
+    byline: &[(String, Option<Page>)],
+) {
+    use egui::{Color32, Rect, pos2, vec2};
+    let palette = app.palette;
+    let art = app.backend.art().clone();
+    let pad = super::phone::PAGE_PADDING;
+    let width = ui.available_width();
+    let height = ((width + 2.0 * pad) * 0.75).round();
+    let (slot, _) = ui.allocate_exact_size(vec2(width, height), egui::Sense::hover());
+    // Out to the screen's edges, past the page's margins.
+    let rect = Rect::from_min_max(
+        pos2(slot.left() - pad, slot.top() - 4.0),
+        pos2(slot.right() + pad, slot.bottom()),
+    );
+    widgets::paint_cover_with_thumbnail(
+        ui,
+        &palette,
+        widgets::CoverSources {
+            requested: images.image,
+            previous: images.previous,
+            thumbnail: images.thumbnail,
+            align_thumbnail: images.align_thumbnail,
+            ..Default::default()
+        },
+        rect,
+        0.0,
+        Icon::User,
+        Some(&art),
+    );
+    // The name reads white on any photo over a darkened foot.
+    let foot = Rect::from_min_max(pos2(rect.left(), rect.top() + height * 0.45), rect.max);
+    widgets::paint_vertical_gradient(
+        ui,
+        foot,
+        Color32::TRANSPARENT,
+        Color32::from_black_alpha(170),
+    );
+    let mut size = 44.0_f32;
+    loop {
+        let galley =
+            ui.painter()
+                .layout_no_wrap(name.to_string(), theme::bold(size), Color32::WHITE);
+        if galley.size().x <= width || size <= 26.0 {
+            break;
+        }
+        size -= 4.0;
+    }
+    ui.painter().text(
+        pos2(slot.left(), slot.bottom() - 14.0),
+        egui::Align2::LEFT_BOTTOM,
+        name,
+        theme::bold(size),
+        Color32::WHITE,
+    );
+    ui.add_space(12.0);
+    // Only the count, monthly listeners when known, as Spotify's phone has it.
+    if let Some((line, _)) = byline.first() {
+        let line = line.clone();
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(line)
+                    .font(theme::regular(13.5))
+                    .color(palette.secondary),
+            )
+            .wrap(),
+        );
+    }
+    ui.add_space(8.0);
 }
 
 /// Monthly listeners, which Spotify's playback session reads with the

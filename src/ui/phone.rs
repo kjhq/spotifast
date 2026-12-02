@@ -1731,6 +1731,39 @@ mod tests {
     }
 
     #[cfg(feature = "demo")]
+    /// An artist's page on the phone is Spotify's: the name over a photo
+    /// across the screen, no "Artist" label, and the popular songs ranked.
+    #[cfg(feature = "demo")]
+    #[test]
+    fn an_artist_page_ranks_popular_songs_under_a_full_width_photo() {
+        let (mut app, ctx, root) = demo_phone("phone-artist");
+        app.open(Page::Artist("art0".into()));
+        for action in std::mem::take(&mut app.actions) {
+            app.apply(action, &ctx);
+        }
+        for _ in 0..3 {
+            frame(&mut app, &ctx, Vec::new());
+        }
+        let shown = text_positions(&frame(&mut app, &ctx, Vec::new()));
+        assert!(!shown.contains_key("Artist"), "an Artist label: {shown:?}");
+        let popular = shown
+            .get("Popular")
+            .unwrap_or_else(|| panic!("no Popular: {shown:?}"));
+        // The name sits low in the photo, well above Popular.
+        let name = shown
+            .get("Bonobo")
+            .filter(|at| at.y < popular.y - 60.0)
+            .unwrap_or_else(|| panic!("no name over the photo: {shown:?}"));
+        assert!(name.x < 24.0, "the name is not at the margin: {name:?}");
+        for rank in ["2", "3"] {
+            let at = shown
+                .get(rank)
+                .unwrap_or_else(|| panic!("no rank {rank}: {shown:?}"));
+            assert!(at.x < 30.0 && at.y > popular.y, "rank {rank} at {at:?}");
+        }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     /// The open popup's area is as wide as the 412-point test screen.
     fn assert_sheet_spans(ctx: &egui::Context, which: &str) {
         let widths: Vec<f32> = ctx.memory(|memory| {

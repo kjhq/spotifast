@@ -576,6 +576,7 @@ fn songs(app: &mut App, ui: &mut egui::Ui, results: &SearchResults, limit: usize
             TrackRow {
                 index,
                 number: None,
+                ranked: false,
                 item,
                 context: &context,
                 show_cover: true,
