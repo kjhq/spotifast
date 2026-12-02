@@ -160,7 +160,19 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, id: &str) {
                             .iter()
                             .filter(|album| seen.insert(album.name.to_lowercase()))
                             .collect();
-                        widgets::grid(ui, |ui| {
+                        // Spotify's phone app lists releases one to a row.
+                        let phone = super::phone::enabled();
+                        let layout = |ui: &mut egui::Ui, add: &mut dyn FnMut(&mut egui::Ui)| {
+                            if phone {
+                                ui.vertical(|ui| {
+                                    ui.spacing_mut().item_spacing.y = 0.0;
+                                    add(ui);
+                                });
+                            } else {
+                                widgets::grid(ui, add);
+                            }
+                        };
+                        layout(ui, &mut |ui| {
                             for album in &albums {
                                 let subtitle = format!(
                                     "{} • {}",
@@ -171,14 +183,25 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, id: &str) {
                                     == Some(album.uri.as_str());
                                 let playing_here = context_here && app.believed_playing();
                                 let card_art = app.art_px(widgets::CARD_ART);
-                                let card = widgets::card(
-                                    ui,
-                                    app,
-                                    pick_image(&album.images, card_art),
-                                    &album.name,
-                                    subtitle.trim_start_matches(" • "),
-                                    widgets::CardCover::square(playing_here),
-                                );
+                                let card = if phone {
+                                    widgets::release_row(
+                                        ui,
+                                        app,
+                                        pick_image(&album.images, app.art_px(72.0)),
+                                        &album.name,
+                                        subtitle.trim_start_matches(" • "),
+                                        context_here,
+                                    )
+                                } else {
+                                    widgets::card(
+                                        ui,
+                                        app,
+                                        pick_image(&album.images, card_art),
+                                        &album.name,
+                                        subtitle.trim_start_matches(" • "),
+                                        widgets::CardCover::square(playing_here),
+                                    )
+                                };
                                 if card.play {
                                     if context_here {
                                         app.actions.push(Action::TogglePlay);

@@ -1872,6 +1872,38 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    /// An artist's releases are listed one to a row, as in Spotify's phone
+    /// app, not as a two-column grid of cards.
+    #[cfg(feature = "demo")]
+    #[test]
+    fn an_artist_lists_releases_one_to_a_row() {
+        let (mut app, ctx, root) = demo_phone("phone-artist-releases");
+        app.open(Page::Artist("art0".into()));
+        for action in std::mem::take(&mut app.actions) {
+            app.apply(action, &ctx);
+        }
+        for _ in 0..3 {
+            frame(&mut app, &ctx, Vec::new());
+        }
+        swipe(&mut app, &ctx, egui::pos2(200.0, 700.0), 500.0);
+        for _ in 0..30 {
+            frame(&mut app, &ctx, Vec::new());
+        }
+        let shown = text_positions(&frame(&mut app, &ctx, Vec::new()));
+        let releases: Vec<egui::Pos2> = shown
+            .iter()
+            .filter(|(text, _)| text.ends_with("• Album") || text.ends_with("• Single"))
+            .map(|(_, at)| *at)
+            .collect();
+        assert!(releases.len() >= 2, "too few releases: {shown:?}");
+        let left = releases[0].x;
+        assert!(
+            releases.iter().all(|at| (at.x - left).abs() < 1.0),
+            "releases side by side: {releases:?}"
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     /// No phone page is wider than the screen: one wide control hides the
     /// right edge of everything laid out after it.
     #[cfg(feature = "demo")]

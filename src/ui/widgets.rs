@@ -3278,6 +3278,68 @@ impl CardCover {
     }
 }
 
+/// A release as one row of a phone list: the cover, then its title and a
+/// line such as "2022 • Album", as Spotify's phone artist pages list them.
+/// A tap opens it; the title is green while it plays.
+pub fn release_row(
+    ui: &mut Ui,
+    app: &App,
+    image: Option<&str>,
+    title: &str,
+    subtitle: &str,
+    playing: bool,
+) -> CardResponse {
+    const COVER: f32 = 72.0;
+    const HEIGHT: f32 = 84.0;
+    let palette = app.palette;
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(ui.available_width(), HEIGHT), Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, title));
+    if ui.is_rect_visible(rect) {
+        let cover = Rect::from_min_size(
+            pos2(rect.left(), rect.center().y - COVER / 2.0),
+            Vec2::splat(COVER),
+        );
+        paint_cover(
+            ui,
+            &palette,
+            image,
+            cover,
+            4.0,
+            Icon::Music,
+            Some(app.backend.art()),
+        );
+        let left = cover.right() + 14.0;
+        let room = (rect.right() - left).max(0.0);
+        let title_colour = if playing {
+            palette.accent
+        } else {
+            palette.text
+        };
+        let title = ellipsized(ui, title, theme::semibold(16.0), title_colour, room, 1);
+        let subtitle = ellipsized(
+            ui,
+            subtitle,
+            theme::regular(13.5),
+            palette.secondary,
+            room,
+            1,
+        );
+        let gap = 4.0;
+        let top = rect.center().y - (title.size().y + gap + subtitle.size().y) / 2.0;
+        let below = top + title.size().y + gap;
+        ui.painter().galley(pos2(left, top), title, title_colour);
+        ui.painter()
+            .galley(pos2(left, below), subtitle, palette.secondary);
+    }
+    theme::focus_ring(ui, &response);
+    CardResponse {
+        clicked: response.clicked(),
+        play: false,
+        response,
+    }
+}
+
 /// Fixed height of a [`card`] row for virtualised grids.
 pub fn card_row_height(ui: &mut Ui) -> f32 {
     const PAD: f32 = 12.0;
