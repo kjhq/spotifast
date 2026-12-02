@@ -885,6 +885,9 @@ pub struct App {
     /// Context loads keep it; explicit skips consume their rows immediately.
     queue_start_pending: Option<Target>,
     pub playlist_busy: bool,
+    /// The songs for the playlist being created, kept apart from its dialog
+    /// so they still go in when the dialog is closed while it is made.
+    new_playlist_songs: Option<Vec<String>>,
     pub quit_requested: bool,
     /// Wheel step, Linux touchpad scale and glide, and the axis a gesture
     /// holds, for the window on screen.
@@ -1565,6 +1568,7 @@ impl App {
             last_now_playing_sequence: 0,
             queue_start_pending: None,
             playlist_busy: false,
+            new_playlist_songs: None,
             quit_requested: false,
             scrolling: fastframe_scroll::Scrolling::default(),
             autoscroll: crate::autoscroll::Autoscroll::default(),
@@ -3951,6 +3955,7 @@ impl App {
         self.uploaded_covers.clear();
         // Questions about the signed-out account's playlists go with it.
         self.duplicate_prompts.clear();
+        self.new_playlist_songs = None;
         if matches!(self.dialog, Some(Dialog::ConfirmPlaylistDuplicates { .. })) {
             self.dialog = None;
         }
@@ -6009,8 +6014,10 @@ impl App {
         };
         let commands: Vec<ControlCommand> =
             std::mem::take(&mut *queue.lock().unwrap_or_else(|p| p.into_inner()));
+        // Toggles only take effect once the actions run, so each command
+        // sees the state the commands before it in this batch leave.
+        let mut playing = self.now_playing().is_some_and(|now| now.playing);
         for command in commands {
-            let playing = self.now_playing().is_some_and(|now| now.playing);
             let action = match command {
                 ControlCommand::Show => Some(Action::ShowWindow),
                 ControlCommand::ReloadThemes => Some(Action::ReloadThemes),
@@ -6046,6 +6053,9 @@ impl App {
                 ControlCommand::RefreshDevices => Some(Action::RefreshDevices),
             };
             if let Some(action) = action {
+                if matches!(action, Action::TogglePlay) {
+                    playing = !playing;
+                }
                 self.actions.push(action);
             }
         }
@@ -6063,8 +6073,15 @@ impl App {
         let Some(commands) = self.media_controls.as_ref().map(MediaControls::commands) else {
             return;
         };
+        self.queue_media_commands(commands);
+    }
+
+    fn queue_media_commands(&mut self, commands: Vec<MediaCommand>) {
+        // Toggles only take effect once the actions run, so each command
+        // sees the state the commands before it in this batch leave, as a
+        // pause and a play from one audio-focus blip.
+        let mut playing = self.now_playing().is_some_and(|now| now.playing);
         for command in commands {
-            let playing = self.now_playing().is_some_and(|now| now.playing);
             let action = match command {
                 MediaCommand::Play => (!playing).then_some(Action::TogglePlay),
                 MediaCommand::Pause | MediaCommand::Stop => playing.then_some(Action::TogglePlay),
@@ -6100,6 +6117,9 @@ impl App {
                 MediaCommand::Quit => Some(Action::Quit),
             };
             if let Some(action) = action {
+                if matches!(action, Action::TogglePlay) {
+                    playing = !playing;
+                }
                 self.actions.push(action);
             }
         }
@@ -9415,19 +9435,23 @@ impl App {
                         });
                         self.saved.insert(playlist.uri.clone(), true);
                         self.store_library_cache();
-                        if let Some(Dialog::CreatePlaylist { add_uris, .. }) = self.dialog.take()
-                            && !add_uris.is_empty()
-                        {
+                        let dialog_songs = match self.dialog.take() {
+                            Some(Dialog::CreatePlaylist { add_uris, .. }) => add_uris,
+                            _ => Vec::new(),
+                        };
+                        let songs = self.new_playlist_songs.take().unwrap_or(dialog_songs);
+                        if !songs.is_empty() {
                             self.backend.api(ApiRequest::AddToPlaylist {
                                 playlist_id: playlist.id.clone(),
                                 playlist_name: playlist.name.clone(),
-                                uris: add_uris,
+                                uris: songs,
                                 position: None,
                             });
                         }
                         self.open(Page::Playlist(playlist.id));
                     }
                     Err(error) => {
+                        self.new_playlist_songs = None;
                         self.toast_error(
                             // Translators: {error} is an error message.
                             gettext(self.locale, "Couldn't create the playlist: {error}")
@@ -13651,6 +13675,7 @@ impl App {
                 add_uris,
             } => {
                 self.playlist_busy = true;
+                self.new_playlist_songs = Some(add_uris.clone());
                 self.dialog = Some(Dialog::CreatePlaylist {
                     name: name.clone(),
                     public,
@@ -20414,8 +20439,55 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_pause_and_a_play_in_one_batch_leave_the_music_playing() {
+        let mut app = headless_app();
+        let playing = |playing| NowPlaying {
+            local: true,
+            device_name: None,
+            device_kind: None,
+            uri: "spotify:track:a".into(),
+            id: None,
+            title: String::new(),
+            artists: Vec::new(),
+            subtitle: String::new(),
+            album_name: String::new(),
+            album_id: None,
+            show_id: None,
+            art_url: None,
+            art_small: None,
+            duration_ms: 200_000,
+            position_ms: 1_000,
+            playing,
+            loading: false,
+            shuffle: false,
+            repeat: RepeatMode::Off,
+            volume_percent: 50,
+            can_control: true,
+            can_set_volume: true,
+            is_episode: false,
+            resuming: false,
+        };
+        let toggles = |app: &App| {
+            app.actions
+                .iter()
+                .filter(|action| matches!(action, Action::TogglePlay))
+                .count()
+        };
+        // Audio focus lost and back before a frame: paused, then played.
+        app.frame_now = Some(playing(true));
+        app.queue_media_commands(vec![MediaCommand::Pause, MediaCommand::Play]);
+        assert_eq!(toggles(&app), 2, "the play undoes the pause");
+        // Two plays while paused start the music once.
+        app.actions.clear();
+        app.frame_now = Some(playing(false));
+        app.queue_media_commands(vec![MediaCommand::Play, MediaCommand::Play]);
+        assert_eq!(toggles(&app), 1);
+    }
+
     /// Play on an in-progress episode continues from the place the row or
     /// card showed as time left. The playing episode stays where it plays.
+
     #[test]
     fn playing_an_in_progress_episode_continues_from_its_resume_point() {
         let ctx = egui::Context::default();
@@ -32062,6 +32134,39 @@ mod tests {
                 ..
             }) if playlist_id == "mix"
         ));
+    }
+
+    /// Back closing the dialog while the playlist is made keeps its songs.
+    #[test]
+    fn a_new_playlist_gets_its_songs_after_its_dialog_closes() {
+        let mut app = headless_app();
+        app.backend.set_offline(true);
+        let ctx = egui::Context::default();
+        app.actions.push(Action::CreatePlaylist {
+            name: "Road trip".into(),
+            public: false,
+            add_uris: vec!["spotify:track:new".into()],
+        });
+        app.apply_actions(&ctx);
+        app.actions.push(Action::CloseDialog);
+        app.apply_actions(&ctx);
+        assert!(app.dialog.is_none());
+
+        app.handle_api(ApiResponse::PlaylistCreated(Ok(Playlist {
+            id: "road".into(),
+            uri: "spotify:playlist:road".into(),
+            name: "Road trip".into(),
+            ..Playlist::default()
+        })));
+        let sent = app.backend.take_playlist_add_requests();
+        assert!(
+            matches!(
+                sent.as_slice(),
+                [ApiRequest::AddToPlaylist { playlist_id, uris, .. }]
+                    if playlist_id == "road" && uris == &["spotify:track:new"]
+            ),
+            "{sent:?}"
+        );
     }
 
     /// Signing out drops the duplicate questions, the open one and those

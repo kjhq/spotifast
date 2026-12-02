@@ -73,6 +73,8 @@ fn run(android: AndroidApp) -> eframe::Result<()> {
                 app,
                 android: keyboard,
                 typed: None,
+                keyboard_for: None,
+                password: false,
             }))
         }),
     )
@@ -126,6 +128,10 @@ struct Phone {
     android: AndroidApp,
     /// The keyboard's text as last read, while a text field has focus.
     typed: Option<String>,
+    /// The field the keyboard was set up for, and whether it is a password.
+    keyboard_for: Option<(egui::Id, bool)>,
+    /// Whether the focused field, as last drawn, hides what is typed.
+    password: bool,
 }
 
 impl Phone {
@@ -137,21 +143,41 @@ impl Phone {
         };
         if !ctx.text_edit_focused() {
             self.typed = None;
+            self.keyboard_for = None;
             return;
         }
-        let Some(typed) = &mut self.typed else {
-            // A field just took focus: start the keyboard on an empty
-            // buffer. The return key types a newline, which becomes Enter.
+        let field = ctx
+            .memory(|memory| memory.focused())
+            .map(|id| (id, self.password));
+        if self.typed.is_none() || self.keyboard_for != field {
+            // A field just took focus, or focus moved to another: start the
+            // keyboard on an empty buffer. The return key types a newline,
+            // which becomes Enter. A password gets no suggestions and is
+            // not learned.
+            let (kind, options) = if self.password {
+                (
+                    InputType::TYPE_CLASS_TEXT | InputType::TYPE_TEXT_VARIATION_PASSWORD,
+                    ImeOptions::IME_FLAG_NO_FULLSCREEN
+                        | ImeOptions::IME_FLAG_NO_PERSONALIZED_LEARNING,
+                )
+            } else {
+                (
+                    InputType::TYPE_CLASS_TEXT | InputType::TYPE_TEXT_FLAG_AUTO_CORRECT,
+                    ImeOptions::IME_FLAG_NO_FULLSCREEN,
+                )
+            };
             self.android.set_ime_editor_info(
-                InputType::TYPE_CLASS_TEXT
-                    | InputType::TYPE_TEXT_FLAG_MULTI_LINE
-                    | InputType::TYPE_TEXT_FLAG_AUTO_CORRECT,
+                kind | InputType::TYPE_TEXT_FLAG_MULTI_LINE,
                 TextInputAction::None,
-                ImeOptions::IME_FLAG_NO_FULLSCREEN,
+                options,
             );
             self.android.set_text_input_state(TextInputState::default());
             self.typed = Some(String::new());
+            self.keyboard_for = field;
             ctx.request_repaint();
+            return;
+        }
+        let Some(typed) = &mut self.typed else {
             return;
         };
         let text = self.android.text_input_state().text;
@@ -187,5 +213,12 @@ impl eframe::App for Phone {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.app.frame_ui(ui);
+        // Read after the fields are drawn: the next frame sets the keyboard
+        // up for the field that has focus.
+        self.password = ui.ctx().output(|output| {
+            output
+                .ime
+                .is_some_and(|ime| ime.purpose == egui::IMEPurpose::Password)
+        });
     }
 }

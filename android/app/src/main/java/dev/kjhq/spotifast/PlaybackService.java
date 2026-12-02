@@ -145,8 +145,10 @@ public class PlaybackService extends Service {
         session.setSessionActivity(openApp());
         session.setCallback(new MediaSession.Callback() {
             @Override public void onPlay() { send(PLAY, 0); }
-            @Override public void onPause() { send(PAUSE, 0); }
-            @Override public void onStop() { send(STOP, 0); }
+            // A pause asked for during a call stays: the call's end does
+            // not start the music again.
+            @Override public void onPause() { resumeOnFocus = false; send(PAUSE, 0); }
+            @Override public void onStop() { resumeOnFocus = false; send(STOP, 0); }
             @Override public void onSkipToNext() { send(NEXT, 0); }
             @Override public void onSkipToPrevious() { send(PREVIOUS, 0); }
             @Override public void onSeekTo(long position) { send(SEEK_TO, position); }
@@ -164,7 +166,9 @@ public class PlaybackService extends Service {
         if (latest != null) {
             show(latest);
         }
-        return START_STICKY;
+        // Not restarted on its own: without the activity's native app there
+        // is no player for it to control.
+        return START_NOT_STICKY;
     }
 
     @Override
@@ -227,9 +231,9 @@ public class PlaybackService extends Service {
 
         routeVolume(state);
         boolean playingHere = state.local && state.playback == PLAYING;
-        if (playingHere) {
+        if (playingHere && !resumeOnFocus) {
             requestFocus();
-        } else if (!(state.local && resumeOnFocus)) {
+        } else if (!playingHere && !(state.local && resumeOnFocus)) {
             // A pause the app chose, or music moving to another device, gives
             // focus back. A pause for a call keeps waiting for it.
             abandonFocus();
