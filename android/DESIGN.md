@@ -11,7 +11,9 @@ Android**: the layout people already know, dense, with everything one tap away.
   here takes its colours from Spotify.
 - Behind the mini player and at the top of Now Playing: the cover's colour,
   darkened until white text reads on it (linear luminance at most 0.045), with
-  the hue kept.
+  the hue kept. With no cover colour, the dark palette's surface.
+- Now Playing always uses the dark palette, even in the light theme, since
+  its controls are white. An accent colour the user picked is kept.
 - Filter chips are pills, 32 tall. The chosen one is green on dark text, the
   others are surface grey.
 - Page margins are 16 (the desktop uses 24).
@@ -40,7 +42,8 @@ Android**: the layout people already know, dense, with everything one tap away.
   - the seek bar with times;
   - shuffle, previous, a 66-point white play disc, next, repeat;
   - the device (green, it opens the devices list) and the queue;
-  - a lyrics card that follows the song.
+  - a lyrics card that follows the song, with a Follow button after a
+    scroll.
 
   Back closes it.
 
