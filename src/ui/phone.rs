@@ -51,7 +51,7 @@ thread_local! {
 }
 
 /// Makes this test thread lay out the phone's way.
-#[cfg(test)]
+#[cfg(all(test, feature = "demo"))]
 pub(crate) fn force_for_test(on: bool) {
     TEST_PHONE.with(|phone| phone.set(on));
 }
@@ -1207,6 +1207,7 @@ mod tests {
         assert_eq!(rich(grey), grey);
     }
 
+    #[cfg(feature = "demo")]
     /// Presses and lets go at `at` on a 412 by 880 screen.
     fn tap(app: &mut App, ctx: &egui::Context, at: egui::Pos2) {
         let screen = Rect::from_min_size(egui::Pos2::ZERO, vec2(412.0, 880.0));
@@ -1236,6 +1237,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "demo")]
     /// Where each line of text was drawn, by its words, so two frames can be
     /// compared for movement whatever scroll area holds them.
     fn text_positions(output: &egui::FullOutput) -> std::collections::HashMap<String, egui::Pos2> {
@@ -1258,6 +1260,7 @@ mod tests {
         seen
     }
 
+    #[cfg(feature = "demo")]
     /// Runs one frame of the phone on a 412 by 880 screen.
     fn frame(app: &mut App, ctx: &egui::Context, events: Vec<egui::Event>) -> egui::FullOutput {
         let mut output = ctx.run_ui(
@@ -1272,6 +1275,7 @@ mod tests {
         output
     }
 
+    #[cfg(feature = "demo")]
     /// A finger put down at `from`, moved up by `distance` over several
     /// frames and lifted, with the touch and pointer events Android's
     /// winit sends for it.
@@ -1279,6 +1283,7 @@ mod tests {
         drag(app, ctx, from, vec2(0.0, -distance));
     }
 
+    #[cfg(feature = "demo")]
     /// A finger put down at `from`, moved by `by` over eight frames and
     /// lifted.
     fn drag(app: &mut App, ctx: &egui::Context, from: egui::Pos2, by: egui::Vec2) {
@@ -1655,6 +1660,74 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    /// Settings fits the phone's width from top to bottom: the equalizer's
+    /// sliders ran past the edge and widened every section below them, and
+    /// settings only a desktop has (tray, mini player window, MilkDrop,
+    /// updates, keyboard shortcuts) are not offered.
+    #[cfg(feature = "demo")]
+    #[test]
+    fn settings_fit_the_phone_and_offer_nothing_desktop_only() {
+        let (mut app, ctx, root) = demo_phone("phone-settings-fit");
+        app.open(Page::Settings);
+        for action in std::mem::take(&mut app.actions) {
+            app.apply(action, &ctx);
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        let mut wide = Vec::new();
+        let mut last = Vec::new();
+        for _ in 0..40 {
+            for _ in 0..2 {
+                frame(&mut app, &ctx, Vec::new());
+            }
+            let output = frame(&mut app, &ctx, Vec::new());
+            let mut texts = Vec::new();
+            for clipped in &output.shapes {
+                let mut stack = vec![&clipped.shape];
+                while let Some(shape) = stack.pop() {
+                    match shape {
+                        egui::Shape::Text(text) => {
+                            let words = text.galley.text().to_owned();
+                            let right = text.pos.x + text.galley.size().x;
+                            // Below the tabs is off the page.
+                            if text.pos.y < 780.0 && right > 413.0 && !words.trim().is_empty() {
+                                wide.push((words.clone(), right));
+                            }
+                            texts.push(words);
+                        }
+                        egui::Shape::Vec(shapes) => stack.extend(shapes.iter()),
+                        _ => {}
+                    }
+                }
+            }
+            texts.sort();
+            if texts == last {
+                break;
+            }
+            seen.extend(texts.iter().cloned());
+            last = texts;
+            swipe(&mut app, &ctx, egui::pos2(206.0, 650.0), 400.0);
+        }
+        assert!(seen.contains("About"), "never reached the end: {seen:?}");
+        assert!(wide.is_empty(), "past the right edge: {wide:?}");
+        for desktop_only in [
+            "Spotify Soloist",
+            "Tray icon",
+            "Mini player",
+            "MilkDrop",
+            "Updates",
+            "Keyboard shortcuts",
+            "Open themes folder",
+            "Compact library sidebar",
+        ] {
+            assert!(
+                !seen.contains(desktop_only),
+                "{desktop_only} is offered on a phone"
+            );
+        }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[cfg(feature = "demo")]
     /// The open popup's area is as wide as the 412-point test screen.
     fn assert_sheet_spans(ctx: &egui::Context, which: &str) {
         let widths: Vec<f32> = ctx.memory(|memory| {
@@ -1821,6 +1894,7 @@ mod tests {
         assert!(answer.categories.items[1].icons.is_empty());
     }
 
+    #[cfg(feature = "demo")]
     #[test]
     fn the_search_tab_opens_search_and_leaves_the_keyboard_down() {
         let (mut app, ctx, root) = demo_phone("phone-search-tab");
@@ -1855,6 +1929,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    #[cfg(feature = "demo")]
     #[test]
     fn the_add_button_saves_first_then_offers_the_playlists() {
         let (mut app, ctx, root) = demo_phone("phone-add");
