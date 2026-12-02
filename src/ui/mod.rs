@@ -435,12 +435,31 @@ pub(crate) fn page_panel(app: &mut App, ui: &mut egui::Ui, phone: bool) {
                     keys::scroll_page(ui);
                 }
             });
+            // A page wider than its screen hides its right edge, and egui
+            // widens every section laid out after the one that overflowed.
+            // Tests read the width; the log tells the emulator's crawler.
+            let overflow = scroll.content_size.x - scroll.inner_rect.width();
+            let overflow_id = Id::new(PAGE_OVERFLOW_ID);
+            let reported = ui
+                .ctx()
+                .data(|data| data.get_temp::<(String, bool)>(overflow_id))
+                .filter(|(key, _)| *key == page_key)
+                .is_some_and(|(_, over)| over);
+            if overflow > 1.0 && !reported {
+                log::warn!("page {page_key} is {overflow:.0} points wider than the screen");
+            }
+            ui.ctx().data_mut(|data| {
+                data.insert_temp(overflow_id, (page_key.clone(), overflow > 1.0));
+            });
             app.page_scroll = Some((page_key, scroll.state.offset.y));
             ui.ctx()
                 .data_mut(|data| data.insert_temp(scrolled_id, scroll.state.offset.y));
             header_shadow(ui, scroll.inner_rect, scroll.state.offset.y, palette.dark);
         });
 }
+
+/// Where the page last drawn and whether it was wider than its screen.
+pub(crate) const PAGE_OVERFLOW_ID: &str = "page-overflow";
 
 /// Where the "Why?" link of the slow-app banner leads.
 const SLOW_BANNER_GUIDE: &str = "https://spotifast.rocks/troubleshooting/#rate-limits";

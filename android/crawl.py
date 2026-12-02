@@ -16,7 +16,7 @@ tab it:
 - taps a grid of points, checks the screen answered, presses back and
   checks it came back to the tab;
 - after every step, checks the app is still running and its log has no
-  panic or crash.
+  panic, crash or page laid out wider than the screen.
 
 It writes `report.md`, every screenshot and a contact sheet to `--out`.
 Exit code 1 when anything was flagged.
@@ -55,6 +55,7 @@ class Crawl:
     flags: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
     count: int = 0
+    wide_pages: set[str] = field(default_factory=set)
 
     # Device ---------------------------------------------------------------
 
@@ -106,6 +107,12 @@ class Crawl:
             or "panic" in line.lower()
             and ("spotifast" in line.lower() or "Rust" in line)
         ]
+        # The app logs a page laid out wider than the screen (ui/mod.rs).
+        wide = sorted({line.split("page ", 1)[-1] for line in log.splitlines() if "wider than the screen" in line})
+        for line in wide:
+            if line not in self.wide_pages:
+                self.wide_pages.add(line)
+                self.flags.append(f"**{step}**: page {line}")
         self.adb("logcat", "-c")
         if bad:
             self.flags.append(f"**{step}**: crash in the log:\n\n```\n" + "\n".join(bad[-8:]) + "\n```")
@@ -213,6 +220,27 @@ class Crawl:
                         f"({left:.0%} differs); may be a sheet or a scrolled page."
                     )
 
+    def monkey(self, events: int, seed: int) -> None:
+        """Android's monkey: random taps and swipes on this app only, no
+        system keys or app switches, then the same health checks."""
+        out = self.adb(
+            "shell", "monkey", "-p", PACKAGE,
+            "--pct-syskeys", "0", "--pct-appswitch", "0", "--pct-anyevent", "0",
+            "--pct-nav", "0", "--pct-majornav", "5", "--pct-trackball", "0",
+            "--pct-touch", "50", "--pct-motion", "35",
+            "--throttle", "60", "-s", str(seed), "-v", str(events),
+        )
+        (self.out / f"monkey-{seed}.log").write_text(out)
+        if "// CRASH" in out or "// NOT RESPONDING" in out:
+            self.flags.append(f"**monkey seed {seed}**: monkey saw a crash or freeze; see monkey-{seed}.log")
+        self.notes.append(f"monkey: {events} random events, seed {seed}.")
+        self.shot(f"after-monkey-{seed}")
+        if not self.healthy(f"monkey seed {seed}"):
+            self.relaunch()
+        # The shade can be pulled down by a swipe from the top; leave the
+        # emulator as it was.
+        self.adb("shell", "cmd", "notification", "set_dnd", "off")
+
     # Report ------------------------------------------------------------------
 
     def contact_sheet(self) -> Path:
@@ -271,6 +299,8 @@ def main() -> int:
         "--checks", default="vertical,sideways,taps", help="comma list: vertical,sideways,taps"
     )
     parser.add_argument("--tabs", default=",".join(TABS), help="comma list of " + ",".join(TABS))
+    parser.add_argument("--monkey", type=int, default=0, help="random events after the checks")
+    parser.add_argument("--seed", type=int, default=7, help="the monkey's seed")
     args = parser.parse_args()
     if not args.agent_device:
         parser.error("give --agent-device or set AGENT_DEVICE (T3's device_open prints it)")
@@ -292,6 +322,8 @@ def main() -> int:
             crawl.check_sideways(name, x)
         if "taps" in checks:
             crawl.check_taps(name, x)
+    if args.monkey:
+        crawl.monkey(args.monkey, args.seed)
     path = crawl.report()
     print(path.read_text())
     return 1 if crawl.flags else 0

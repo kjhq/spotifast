@@ -1764,6 +1764,51 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    /// No phone page is wider than the screen: one wide control hides the
+    /// right edge of everything laid out after it.
+    #[cfg(feature = "demo")]
+    #[test]
+    fn no_phone_page_is_wider_than_the_screen() {
+        let (mut app, ctx, root) = demo_phone("phone-page-width");
+        let mut wide = Vec::new();
+        for page in [
+            Page::Home,
+            Page::Search,
+            Page::LikedSongs,
+            Page::TopSongs,
+            Page::NewReleases,
+            Page::Albums,
+            Page::Artists,
+            Page::Podcasts,
+            Page::Episodes,
+            Page::Playlist("pl1".into()),
+            Page::Album("alb0".into()),
+            Page::Artist("art0".into()),
+            Page::Show("sh0".into()),
+            Page::Queue,
+            Page::Settings,
+        ] {
+            app.open(page.clone());
+            for action in std::mem::take(&mut app.actions) {
+                app.apply(action, &ctx);
+            }
+            for _ in 0..4 {
+                frame(&mut app, &ctx, Vec::new());
+            }
+            let (key, over) = ctx
+                .data(|data| {
+                    data.get_temp::<(String, bool)>(egui::Id::new(super::super::PAGE_OVERFLOW_ID))
+                })
+                .unwrap_or_else(|| panic!("{page:?} recorded no width"));
+            assert_eq!(key, page.encode());
+            if over {
+                wide.push(page);
+            }
+        }
+        assert!(wide.is_empty(), "wider than the screen: {wide:?}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     /// The open popup's area is as wide as the 412-point test screen.
     fn assert_sheet_spans(ctx: &egui::Context, which: &str) {
         let widths: Vec<f32> = ctx.memory(|memory| {
