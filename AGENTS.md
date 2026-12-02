@@ -158,6 +158,8 @@ Reviewers treat either problem in a pull request as a blocker.
 
 ## Branches
 
+On the kjhq fork, Standing authority (at the end) replaces this section.
+
 Work on `main`. Commit there directly, one topic per commit, each
 compiling and passing the checks on its own. Feature branches and pull
 requests are for outside contributors; the maintainer's own work, and
@@ -259,14 +261,24 @@ was forgotten once already.
 ## Standing authority
 
 This fork (kjhq/spotifast, default branch `main`) is a personal build. Set by
-the owner on 2026-12-02. Agents may, without asking:
+the owner on 2026-12-02; pull-request-only rule added the same day. Agents may, without asking:
 
-- Merge finished work into `main` and push it, after local checks pass
-  (fmt, clippy, tests). No pull requests needed.
+- Push a branch and open a pull request for every change; never push to
+  `main` directly. Merge a pull request only when CodeRabbit has approved it
+  and Fork CI is green; fix what CodeRabbit raises and ask it to review again
+  until it approves. Fork CI does not run when every changed file matches its
+  `paths-ignore` list (`docs/**`, Markdown, `LICENSE`, issue templates); such
+  a pull request needs CodeRabbit's approval only. Both must cover the pull
+  request's current head commit: after any push, wait for CodeRabbit to
+  review it again, and check the CI exception against the whole current diff.
+- This replaces the Branches section above for the fork. Squash-merge
+  pull requests; an upstream sync lands as a merge commit so upstream's
+  history stays intact.
 - Push branches to kjhq/spotifast and kjhq/librespot.
 - Install new builds on the owner's Android phone over adb and test them
   (play a track briefly, then pause; never raise the volume).
-- Merge new upstream commits from crmne/spotifast into `main` when checks pass.
+- Merge new upstream commits from crmne/spotifast, through a pull request like
+  any other change.
 
 CI is `.github/workflows/fork-ci.yml`. Upstream's CI and Packaging workflows
 stay in the tree unchanged, so upstream merges apply cleanly, but are
