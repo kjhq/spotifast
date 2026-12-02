@@ -195,7 +195,9 @@ fn tabs(app: &mut App, ui: &mut egui::Ui, rect: Rect) {
         if response.clicked() {
             app.actions.push(match tab {
                 Tab::Home => Action::Open(Page::Home),
-                Tab::Search => Action::FocusSearch,
+                // Spotify's tab opens Search; the box takes a second tap.
+                Tab::Search if current == Some(Tab::Search) => Action::FocusSearch,
+                Tab::Search => Action::Open(Page::Search),
                 Tab::Library => Action::Open(Page::Library),
                 Tab::Create => Action::ShowDialog(crate::model::Dialog::CreatePlaylist {
                     name: String::new(),
@@ -220,7 +222,7 @@ fn cover_colour(app: &mut App, now: &NowPlaying) -> Color32 {
         .flatten();
     app.now_playing_palette()
         .and_then(vivid)
-        .or(accent)
+        .or(accent.map(rich))
         .map(deep)
         .unwrap_or(player_palette(app.palette).surface)
 }
@@ -253,10 +255,20 @@ fn vivid(colours: &[[u8; 3]]) -> Option<Color32> {
         .copied()
         .filter(|&colour| crate::images::has_hue(colour))
         .max_by(|&a, &b| saturation(a).total_cmp(&saturation(b)))?;
-    let mut hsva = egui::ecolor::Hsva::from_srgb(colour);
+    Some(rich(Color32::from_rgb(colour[0], colour[1], colour[2])))
+}
+
+/// A colour with a hue, saturated at least as Spotify shows a cover's; a
+/// grey stays grey.
+fn rich(colour: Color32) -> Color32 {
+    let rgb = [colour.r(), colour.g(), colour.b()];
+    if !crate::images::has_hue(rgb) {
+        return colour;
+    }
+    let mut hsva = egui::ecolor::Hsva::from_srgb(rgb);
     hsva.s = hsva.s.max(MIN_SATURATION);
     let [r, g, b] = hsva.to_srgb();
-    Some(Color32::from_rgb(r, g, b))
+    Color32::from_rgb(r, g, b)
 }
 
 /// The least saturation a cover's hue is shown with.
@@ -966,9 +978,21 @@ fn device_row(app: &mut App, ui: &mut egui::Ui, now: &NowPlaying) {
             .clone()
             .unwrap_or_else(|| gettext(app.locale, "Another device").into_owned())
     };
+    // As in Spotify, only music playing elsewhere is named, in green; this
+    // phone's own shows the icon alone, in white.
+    let colour = if now.local {
+        Color32::WHITE
+    } else {
+        palette.accent
+    };
+    let shown = if now.local {
+        String::new()
+    } else {
+        label.clone()
+    };
     let galley = ui
         .painter()
-        .layout_no_wrap(label.clone(), theme::medium(12.5), palette.accent);
+        .layout_no_wrap(shown, theme::medium(12.5), colour);
     let device = Rect::from_min_size(
         row.min,
         vec2((galley.size().x + 30.0).min(width - 52.0), row.height()),
@@ -979,11 +1003,11 @@ fn device_row(app: &mut App, ui: &mut egui::Ui, now: &NowPlaying) {
         ui,
         icon,
         Rect::from_center_size(
-            pos2(device.left() + 9.0, device.center().y),
-            vec2(18.0, 18.0),
+            pos2(device.left() + 10.0, device.center().y),
+            vec2(22.0, 22.0),
         ),
-        17.0,
-        palette.accent,
+        20.0,
+        colour,
     );
     ui.painter().with_clip_rect(device).galley(
         pos2(
@@ -991,7 +1015,7 @@ fn device_row(app: &mut App, ui: &mut egui::Ui, now: &NowPlaying) {
             device.center().y - galley.size().y / 2.0,
         ),
         galley,
-        palette.accent,
+        colour,
     );
     remember_devices_button(ui, device);
     if response.clicked() {
@@ -1125,6 +1149,120 @@ mod tests {
     }
 
     #[test]
+    fn a_faint_fallback_tint_is_shown_rich_and_a_grey_stays_grey() {
+        // The tint the phone fell back to for "Why We Lose": a washed brown.
+        let colour = rich(Color32::from_rgb(0x47, 0x35, 0x2c));
+        let hsva = egui::ecolor::Hsva::from(colour);
+        assert!(hsva.s >= MIN_SATURATION - 0.02, "{colour:?}");
+        assert!(colour.r() > colour.g() && colour.g() > colour.b());
+        let grey = Color32::from_rgb(0x40, 0x40, 0x40);
+        assert_eq!(rich(grey), grey);
+    }
+
+    /// Presses and lets go at `at` on a 412 by 880 screen.
+    fn tap(app: &mut App, ctx: &egui::Context, at: egui::Pos2) {
+        let screen = Rect::from_min_size(egui::Pos2::ZERO, vec2(412.0, 880.0));
+        let press = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        // Two frames first: egui lays a new floating area out unseen once
+        // before it takes the pointer.
+        for events in [
+            Vec::new(),
+            Vec::new(),
+            vec![egui::Event::PointerMoved(at), press(true)],
+            vec![press(false)],
+        ] {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |ui| show(app, ui),
+            );
+            output.textures_delta.clear();
+        }
+    }
+
+    #[test]
+    fn the_search_tab_opens_search_and_leaves_the_keyboard_down() {
+        let (mut app, ctx, root) = demo_phone("phone-search-tab");
+        // The second of four tabs along the bottom.
+        let search_tab = egui::pos2(412.0 / 8.0 * 3.0, 880.0 - TABS_HEIGHT / 2.0);
+        tap(&mut app, &ctx, search_tab);
+        assert!(
+            app.actions
+                .iter()
+                .any(|action| matches!(action, Action::Open(Page::Search))),
+            "{:?}",
+            app.actions
+        );
+        assert!(
+            !app.actions
+                .iter()
+                .any(|action| matches!(action, Action::FocusSearch)),
+            "{:?}",
+            app.actions
+        );
+        for action in std::mem::take(&mut app.actions) {
+            app.apply(action, &ctx);
+        }
+        tap(&mut app, &ctx, search_tab);
+        assert!(
+            app.actions
+                .iter()
+                .any(|action| matches!(action, Action::FocusSearch)),
+            "a second tap on Search asks for the keyboard: {:?}",
+            app.actions
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn the_add_button_saves_first_then_offers_the_playlists() {
+        let (mut app, ctx, root) = demo_phone("phone-add");
+        let uri = app.now_playing().expect("the demo plays a song").uri;
+        // The mini player's add button: left of the play button, on the card.
+        let card_right = 412.0 - MINI_SIDE - 4.0;
+        let add = egui::pos2(
+            card_right - 46.0 - 20.0,
+            880.0 - TABS_HEIGHT - MINI_GAP - MINI_HEIGHT / 2.0,
+        );
+        app.saved.insert(uri.clone(), false);
+        tap(&mut app, &ctx, add);
+        assert!(
+            app.actions
+                .iter()
+                .any(|action| matches!(action, Action::ToggleSaved(saved) if *saved == uri)),
+            "{:?}",
+            app.actions
+        );
+        assert!(!egui::Popup::is_id_open(
+            &ctx,
+            Id::new("phone-mini-playlists")
+        ));
+        app.actions.clear();
+        app.saved.insert(uri.clone(), true);
+        tap(&mut app, &ctx, add);
+        assert!(
+            !app.actions
+                .iter()
+                .any(|action| matches!(action, Action::ToggleSaved(_))),
+            "a saved song's button opens the playlists: {:?}",
+            app.actions
+        );
+        assert!(egui::Popup::is_id_open(
+            &ctx,
+            Id::new("phone-mini-playlists")
+        ));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn only_the_tabs_own_pages_light_a_tab() {
         assert!(tab_of(&Page::Home) == Some(Tab::Home));
         assert!(tab_of(&Page::Search) == Some(Tab::Search));
@@ -1196,7 +1334,15 @@ mod tests {
         let title = app.now_playing().expect("the demo plays a song").title;
 
         let home = drawn(&mut app, &ctx);
-        for label in ["Home", "Search", "Your Library", "All", "Music", "Podcasts"] {
+        for label in [
+            "Home",
+            "Search",
+            "Your Library",
+            "Create",
+            "All",
+            "Music",
+            "Podcasts",
+        ] {
             assert!(home.iter().any(|text| text == label), "{label}: {home:?}");
         }
         assert!(home.contains(&title), "{home:?}");
