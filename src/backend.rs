@@ -747,6 +747,11 @@ pub fn autostart() -> fastframe_autostart::Autostart {
     fastframe_autostart::Autostart::new("spotifast", "Spotifast")
 }
 
+/// A path the listener picks in a file or folder dialog, or `None` if
+/// they cancel.
+pub type ChosenPath =
+    std::pin::Pin<Box<dyn std::future::Future<Output = Option<std::path::PathBuf>> + Send>>;
+
 pub enum Command {
     Soloist {
         enabled: bool,
@@ -783,12 +788,10 @@ pub enum Command {
     ChoosePlaylistCover {
         id: String,
         request: u64,
-        selected:
-            std::pin::Pin<Box<dyn std::future::Future<Output = Option<rfd::FileHandle>> + Send>>,
+        selected: ChosenPath,
     },
     ChooseLocalFilesFolder {
-        selected:
-            std::pin::Pin<Box<dyn std::future::Future<Output = Option<rfd::FileHandle>> + Send>>,
+        selected: ChosenPath,
     },
     /// Find the songs in the local files folder, off the UI thread, as the
     /// player does when it starts.
@@ -1462,14 +1465,21 @@ impl Backend {
         if self.offline {
             return;
         }
-        let selected = rfd::AsyncFileDialog::new()
-            .set_title("Choose playlist cover")
-            .add_filter("JPEG or PNG image", &["jpg", "jpeg", "png"])
-            .pick_file();
+        #[cfg(not(target_os = "android"))]
+        let selected: ChosenPath = {
+            let dialog = rfd::AsyncFileDialog::new()
+                .set_title("Choose playlist cover")
+                .add_filter("JPEG or PNG image", &["jpg", "jpeg", "png"])
+                .pick_file();
+            Box::pin(async move { dialog.await.map(|file| file.path().to_path_buf()) })
+        };
+        // No file picker on Android yet.
+        #[cfg(target_os = "android")]
+        let selected: ChosenPath = Box::pin(std::future::ready(None));
         self.send(Command::ChoosePlaylistCover {
             id,
             request,
-            selected: Box::pin(selected),
+            selected,
         });
     }
 
@@ -1478,12 +1488,16 @@ impl Backend {
         if self.offline {
             return;
         }
-        let selected = rfd::AsyncFileDialog::new()
-            .set_title("Choose the local files folder")
-            .pick_folder();
-        self.send(Command::ChooseLocalFilesFolder {
-            selected: Box::pin(selected),
-        });
+        #[cfg(not(target_os = "android"))]
+        let selected: ChosenPath = {
+            let dialog = rfd::AsyncFileDialog::new()
+                .set_title("Choose the local files folder")
+                .pick_folder();
+            Box::pin(async move { dialog.await.map(|folder| folder.path().to_path_buf()) })
+        };
+        #[cfg(target_os = "android")]
+        let selected: ChosenPath = Box::pin(std::future::ready(None));
+        self.send(Command::ChooseLocalFilesFolder { selected });
     }
 
     pub fn api(&self, request: ApiRequest) {
@@ -2488,7 +2502,7 @@ impl Worker {
                     let events = self.events.clone();
                     let waker = self.waker.clone();
                     tokio::spawn(async move {
-                        let folder = selected.await.map(|folder| folder.path().to_path_buf());
+                        let folder = selected.await;
                         let _ = events.send(Event::LocalFilesFolderChosen(folder));
                         waker.wake();
                     });
@@ -2522,7 +2536,7 @@ impl Worker {
                         let result = match selected {
                             None => Ok(None),
                             Some(file) => tokio::task::spawn_blocking(move || {
-                                crate::playlist_cover::read(file.path()).map(Some)
+                                crate::playlist_cover::read(&file).map(Some)
                             })
                             .await
                             .unwrap_or_else(|_| {

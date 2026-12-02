@@ -55,6 +55,16 @@ librespot-core = { git = "https://github.com/crmne/librespot", rev = "23fc42c" }
         found = sources.problems({"Cargo.toml": manifest, "Cargo.lock": LOCK.format(source=OWN_LOCK_SOURCE)})
         self.assertEqual(found, [])
 
+    def test_the_kjhq_fork_passes(self):
+        manifest = '[patch.crates-io]\nlibrespot-core = { git = "https://github.com/kjhq/librespot", rev = "abc" }\n'
+        lock = LOCK.format(source="git+https://github.com/kjhq/librespot?rev=abc#abc")
+        self.assertEqual(sources.problems({"Cargo.toml": manifest, "Cargo.lock": lock}), [])
+
+    def test_lookalikes_of_the_kjhq_fork_fail(self):
+        for url in ("https://github.com/kjhq-fork/librespot", "https://github.com/kjhq/../dennisgr7/librespot"):
+            manifest = f'[patch.crates-io]\nlibrespot-core = {{ git = "{url}", rev = "abc" }}\n'
+            self.assertEqual(flagged(sources.problems({"Cargo.toml": manifest})), ["Cargo.toml"], url)
+
     def test_a_contributor_fork_fails_in_the_manifest_and_the_lockfile(self):
         manifest = '[patch.crates-io]\nlibrespot-core = { git = "https://github.com/dennisgr7/librespot", rev = "abc" }\n'
         lock = LOCK.format(source="git+https://github.com/dennisgr7/librespot?rev=abc#abc")
