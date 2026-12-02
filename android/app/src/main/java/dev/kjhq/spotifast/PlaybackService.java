@@ -250,7 +250,9 @@ public class PlaybackService extends Service {
             // focus back. A pause for a call keeps waiting for it.
             abandonFocus();
         }
-        setNoisyReceiver(playingHere);
+        // Kept while a call's pause waits too, so headphones unplugged during
+        // the call keep the music from coming back on the speaker.
+        setNoisyReceiver(playingHere || (state.local && resumeOnFocus));
 
         boolean wasShown = shown != null;
         boolean notificationChanged = !wasShown || newTrack || shown.playback != state.playback;
@@ -456,6 +458,8 @@ public class PlaybackService extends Service {
         @Override
         public void onReceive(Context context, Intent intent) {
             if (AudioManager.ACTION_AUDIO_BECOMING_NOISY.equals(intent.getAction())) {
+                // Unplugged: stays paused, even after a call ends.
+                resumeOnFocus = false;
                 send(PAUSE, 0);
             }
         }

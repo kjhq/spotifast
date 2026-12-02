@@ -1018,7 +1018,8 @@ const RECENTS_PAGE: u32 = 50;
 fn playing_after(action: &Action, playing: bool) -> bool {
     match action {
         Action::TogglePlay => !playing,
-        Action::PlayContext { .. } | Action::PlaySearch { .. } => true,
+        // A search plays only once its answer comes, after the batch.
+        Action::PlayContext { .. } => true,
         _ => playing,
     }
 }
@@ -3967,6 +3968,8 @@ impl App {
         // Questions about the signed-out account's playlists go with it.
         self.duplicate_prompts.clear();
         self.new_playlist_songs = None;
+        // A creation cut off by signing out never answers.
+        self.playlist_busy = false;
         if matches!(self.dialog, Some(Dialog::ConfirmPlaylistDuplicates { .. })) {
             self.dialog = None;
         }
@@ -20506,6 +20509,12 @@ mod tests {
             MediaCommand::Play,
         ]);
         assert_eq!(toggles(&app), 2);
+        // A search plays only once its answer comes, after the batch.
+        let search = Action::PlaySearch {
+            kind: "track".into(),
+            query: "b".into(),
+        };
+        assert!(!playing_after(&search, false));
     }
 
     /// Play on an in-progress episode continues from the place the row or
@@ -32189,6 +32198,17 @@ mod tests {
             ),
             "{sent:?}"
         );
+
+        // Signing out mid-creation, which never answers, frees the next.
+        app.actions.push(Action::CreatePlaylist {
+            name: "Third".into(),
+            public: false,
+            add_uris: Vec::new(),
+        });
+        app.apply_actions(&ctx);
+        assert!(app.playlist_busy);
+        app.reset_data();
+        assert!(!app.playlist_busy);
     }
 
     /// Back closing the dialog while the playlist is made keeps its songs.
