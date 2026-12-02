@@ -89,8 +89,11 @@ jobs:
           shared-key: test
           key: ${{ env.VCToolsVersion }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      # No --all-targets: the examples hold no tests and each links the whole
+      # crate again (87 s against 18 s for a warm rebuild). The lint job's
+      # clippy --all-targets still checks that they compile.
       - name: Tests
-        run: cargo test --locked --all-targets --all-features
+        run: cargo test --locked --lib --bins --tests --all-features
 
   android:
     name: android (aarch64)
