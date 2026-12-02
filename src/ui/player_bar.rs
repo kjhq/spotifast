@@ -685,11 +685,7 @@ pub(crate) fn playlist_checklist(
             let mut checks = ui
                 .data(|data| data.get_temp::<PlaylistChecks>(checks_id))
                 .filter(|checks| checks.uri == item.uri())
-                .unwrap_or_else(|| {
-                    let mut checks = PlaylistChecks::new(app, item);
-                    checks.liked = saved;
-                    checks
-                });
+                .unwrap_or_else(|| PlaylistChecks::new(app, item).liked_at_open(saved));
             let before = app.actions.len();
             let field = super::widgets::playlist_picker(
                 ui,
@@ -709,7 +705,7 @@ pub(crate) fn playlist_checklist(
                 .inner
                 .clicked();
             if done {
-                if checks.liked != saved {
+                if checks.toggles_liked(saved) {
                     app.actions.push(Action::ToggleSaved(uri.to_owned()));
                 }
                 let changes = checks.changes(app, item);

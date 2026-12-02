@@ -8,8 +8,8 @@ use std::sync::OnceLock;
 use egui::{Align2, Color32, CornerRadius, Frame, Id, Margin, Rect, Sense, UiBuilder, pos2, vec2};
 
 use crate::app::{App, NowPlaying};
-use crate::i18n::gettext;
-use crate::model::{Action, HomeShelves, Page};
+use crate::i18n::{gettext, pgettext};
+use crate::model::{Action, HomeShelves, Loadable, Page};
 use crate::player::RepeatMode;
 use crate::theme::{self, Icon};
 
@@ -52,7 +52,11 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
     let now = app.now_playing();
     if app.phone_player_open {
         if let Some(now) = &now {
+            // Now Playing is always dark, as its controls are white.
+            let palette = app.palette;
+            app.palette = player_palette(palette);
             now_playing(app, ui, now);
+            app.palette = palette;
             return;
         }
         app.phone_player_open = false;
@@ -163,7 +167,25 @@ fn cover_colour(app: &mut App, now: &NowPlaying) -> Color32 {
         .and_then(vivid)
         .or(accent)
         .map(deep)
-        .unwrap_or(app.palette.surface)
+        .unwrap_or(player_palette(app.palette).surface)
+}
+
+/// The colours the player's white text and icons sit on: the app's own in
+/// the dark theme, else the dark theme's, keeping an accent of the user's.
+fn player_palette(palette: theme::Palette) -> theme::Palette {
+    if palette.dark {
+        return palette;
+    }
+    let dark = theme::Palette::dark();
+    if palette.accent == theme::Palette::light().accent {
+        return dark;
+    }
+    theme::Palette {
+        accent: palette.accent,
+        accent_hover: palette.accent_hover,
+        on_accent: palette.on_accent,
+        ..dark
+    }
 }
 
 /// The cover's most colourful hue, made rich enough to read as a colour, as
@@ -929,12 +951,30 @@ fn lyrics_card(app: &mut App, ui: &mut egui::Ui, colour: Color32) {
         .inner_margin(Margin::same(16))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            theme::text(
-                ui,
-                gettext(app.locale, "Lyrics"),
-                theme::bold(15.0),
-                palette.text,
-            );
+            ui.horizontal(|ui| {
+                theme::text(
+                    ui,
+                    gettext(app.locale, "Lyrics"),
+                    theme::bold(15.0),
+                    palette.text,
+                );
+                // After a scroll, a way back to following the song.
+                let loaded = matches!(&app.lyrics, Loadable::Loaded(Some(_)));
+                if loaded && !app.lyrics_following {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if theme::pill_button(
+                            ui,
+                            &palette,
+                            &pgettext(app.locale, "lyrics", "Follow"),
+                            false,
+                        )
+                        .clicked()
+                        {
+                            app.actions.push(Action::FollowLyrics);
+                        }
+                    });
+                }
+            });
             ui.add_space(8.0);
             ui.allocate_ui(vec2(ui.available_width(), 340.0), |ui| {
                 ui.set_height(340.0);
@@ -967,6 +1007,23 @@ mod tests {
         let colours = [[90, 90, 92], [200, 120, 50], [30, 60, 40]];
         assert_eq!(vivid(&colours), Some(Color32::from_rgb(200, 120, 50)));
         assert_eq!(vivid(&[[90, 90, 92], [20, 22, 25]]), None);
+    }
+
+    #[test]
+    fn the_player_is_dark_in_the_light_theme() {
+        let dark = theme::Palette::dark();
+        assert_eq!(player_palette(dark), dark);
+        let light = theme::Palette::light();
+        let player = player_palette(light);
+        assert!(player.dark);
+        assert_eq!(player, dark, "the light theme's own accent is for light");
+        assert!(luminance(player.surface) <= DEEP_CEILING);
+        let own = theme::Palette {
+            accent: Color32::from_rgb(200, 40, 90),
+            ..light
+        };
+        assert_eq!(player_palette(own).accent, own.accent);
+        assert_eq!(player_palette(own).window, dark.window);
     }
 
     #[test]

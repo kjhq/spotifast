@@ -10442,6 +10442,8 @@ impl App {
         self.linked_song = None;
         self.prerelease_request = None;
         self.touch_page(&page);
+        // Opening a page, even the one under it, closes the phone's player.
+        self.phone_player_open = false;
         if *self.page() == page {
             self.ensure_loaded(page.clone());
             self.retain_table_rows(&page);
@@ -10454,7 +10456,6 @@ impl App {
         }
         self.history_index = self.history.len() - 1;
         self.show_devices = false;
-        self.phone_player_open = false;
         self.ensure_loaded(page.clone());
         self.retain_table_rows(&page);
         self.evict_stale_pages();
@@ -25558,6 +25559,22 @@ mod tests {
         assert!(!app.can_go_back());
         assert!(!app.back_pressed());
         assert!(app.actions.is_empty());
+    }
+
+    #[test]
+    fn opening_the_page_under_now_playing_closes_it() {
+        let mut app = test_app("phone-player-same-page");
+        app.user = Some(crate::api::models::User::default());
+        app.open(Page::Queue);
+        let depth = app.history.len();
+        app.set_phone_player(true);
+        app.open(Page::Queue);
+        assert!(!app.phone_player_open);
+        assert_eq!(app.history.len(), depth, "the same page adds no history");
+        app.set_phone_player(true);
+        app.open(Page::Search);
+        assert!(!app.phone_player_open);
+        assert_eq!(app.history.len(), depth + 1);
     }
 
     #[test]

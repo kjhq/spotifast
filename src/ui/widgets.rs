@@ -809,6 +809,8 @@ pub(crate) struct PlaylistChecks {
     /// The song the menu opened for.
     pub uri: String,
     pub liked: bool,
+    /// Whether the song was liked when the menu opened.
+    liked_at_open: bool,
     /// The playlists known to hold the song when the menu opened.
     holding: std::collections::BTreeSet<String>,
     /// The playlists not read far enough to tell. Done never takes the song
@@ -845,10 +847,25 @@ impl PlaylistChecks {
         Self {
             uri: item.uri().to_string(),
             liked: true,
+            liked_at_open: true,
             chosen: holding.clone(),
             holding,
             unread,
         }
+    }
+
+    /// The same checklist for a song liked or not when the menu opened.
+    pub(crate) fn liked_at_open(mut self, liked: bool) -> Self {
+        self.liked = liked;
+        self.liked_at_open = liked;
+        self
+    }
+
+    /// Whether Done flips Liked Songs: only when its box was changed, and
+    /// still differs from the song's state now, which may have moved on
+    /// while the menu was open.
+    pub(crate) fn toggles_liked(&self, saved_now: bool) -> bool {
+        self.liked != self.liked_at_open && self.liked != saved_now
     }
 
     pub(crate) fn mark(&self, id: &str) -> Mark {
@@ -4083,6 +4100,34 @@ mod tests {
     use crate::model::{Action, Page};
     use crate::paths::AppDirs;
     use crate::settings::Settings;
+
+    #[test]
+    fn liked_songs_changes_only_when_its_box_does() {
+        let checks = |liked| {
+            PlaylistChecks {
+                uri: "spotify:track:a".into(),
+                liked: true,
+                liked_at_open: true,
+                holding: Default::default(),
+                unread: Default::default(),
+                chosen: Default::default(),
+            }
+            .liked_at_open(liked)
+        };
+        // Untouched: the song liked or unliked elsewhere meanwhile stays so.
+        assert!(!checks(false).toggles_liked(true));
+        assert!(!checks(true).toggles_liked(false));
+        // Ticked: likes it, unless it already is by now.
+        let mut ticked = checks(false);
+        ticked.liked = true;
+        assert!(ticked.toggles_liked(false));
+        assert!(!ticked.toggles_liked(true));
+        // Unticked: unlikes it, unless it already is by now.
+        let mut unticked = checks(true);
+        unticked.liked = false;
+        assert!(unticked.toggles_liked(true));
+        assert!(!unticked.toggles_liked(false));
+    }
 
     #[test]
     fn editing_a_proxy_endpoint_clears_its_password_but_password_entry_is_preserved() {
