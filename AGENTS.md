@@ -271,6 +271,10 @@ the owner on 2026-12-02; pull-request-only rule added the same day. Agents may, 
   a pull request needs CodeRabbit's approval only. Both must cover the pull
   request's current head commit: after any push, wait for CodeRabbit to
   review it again, and check the CI exception against the whole current diff.
+  macOS is not part of the gate: pull requests run the tests on Linux and
+  Windows and an Android cross-build check (clippy, no tests), and the macOS
+  tests run after the merge, because GitHub's macOS runners often never start
+  (owner's call, 2026-12-02).
 - This replaces the Branches section above for the fork. Squash-merge
   pull requests; an upstream sync lands as a merge commit so upstream's
   history stays intact.
