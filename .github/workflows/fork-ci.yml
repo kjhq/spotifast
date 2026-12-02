@@ -77,8 +77,14 @@ jobs:
         if: runner.os == 'Linux'
       # libprojectM (MilkDrop) reads OpenGL through GLEW on Windows and builds
       # with Ninja inside the MSVC environment; see upstream ci.yml.
-      - name: GLEW for libprojectM
+      - uses: actions/cache@v4
         if: runner.os == 'Windows'
+        id: glew
+        with:
+          path: C:\vcpkg\installed
+          key: vcpkg-glew-x64-windows-static-${{ runner.os }}-v1
+      - name: GLEW for libprojectM
+        if: runner.os == 'Windows' && steps.glew.outputs.cache-hit != 'true'
         run: vcpkg install glew:x64-windows-static
       - uses: ilammy/msvc-dev-cmd@v1
         if: runner.os == 'Windows'
