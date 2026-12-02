@@ -1952,6 +1952,155 @@ mod tests {
         }
     }
 
+    /// Every screen the demo can show, on a phone: no words start left of
+    /// the screen or end past its right edge. A horizontal shelf may cut
+    /// its last card at the edge, so its words are let off on the right.
+    #[cfg(feature = "demo")]
+    #[test]
+    fn every_demo_screen_keeps_its_words_on_the_phone() {
+        const WIDTH: f32 = 412.0;
+        let pages = [
+            "home",
+            "search",
+            "library",
+            "playlist:pl1",
+            "album:alb0",
+            "artist:art0",
+            "show:sh0",
+            "liked",
+            "settings",
+            "queue",
+        ];
+        let surfaces = [
+            "artist-upcoming",
+            "spotify-access-missing",
+            "spotify-access-authorizing",
+            "soloist-audio",
+            "soloist-welcome",
+            "soloist-onboarding",
+            "soloist-settled",
+            "soloist-optional",
+            "soloist-home",
+            "soloist-slow",
+            "prerelease-light-artwork",
+            "presaved",
+            "library-by-you",
+            "library-by-you-empty",
+            "queue",
+            "friends",
+            "playing-next",
+            "player-bar-spectrum",
+            "player-bar-waveform",
+            "signed-out",
+            "connecting",
+            "sign-in-returning",
+            "sign-in-malformed",
+            "sign-in-shared-retired",
+            "sign-in-unknown-client",
+            "sign-in-not-allowed",
+            "shared-grant",
+            "own-app",
+            "waiting-for-browser",
+            "recents",
+            "queue-empty",
+            "queue-loading",
+            "queue-error",
+            "recents-empty",
+            "recents-loading",
+            "recents-error",
+            "collection-loading",
+            "devices",
+            "home-loading",
+            "audio-outputs",
+            "sonos-idle",
+            "sonos-active",
+            "phone-playing",
+            "cast-idle",
+            "cast-connecting",
+            "shuffle-selected",
+            "shuffle-started",
+            "local-rows",
+            "local-files",
+            "rtl",
+            "update",
+            "update-ready",
+            "settings-updates",
+            "personal-app",
+            "slow-banner",
+            "audio-key-banner",
+            "many-devices",
+            "shortcuts",
+            "premium",
+            "edit",
+            "create",
+            "duplicate",
+            "undated-mix",
+            "light",
+            "dark",
+            "settings-skins",
+            "settings-player-skins",
+            "system-light",
+            "system-dark",
+            "song-top-result",
+            "finite-playlist",
+            "focus",
+        ];
+        let mut cases: Vec<(Option<&str>, Option<&str>)> =
+            pages.iter().map(|page| (Some(*page), None)).collect();
+        cases.extend(surfaces.iter().map(|surface| (None, Some(*surface))));
+        let mut off = Vec::new();
+        for (page, surface) in cases {
+            let (mut app, ctx, root) = demo_phone("phone-every-screen");
+            crate::demo::apply_flags(&mut app, page, surface);
+            let mut words = Vec::new();
+            for _ in 0..4 {
+                for action in std::mem::take(&mut app.actions) {
+                    app.apply(action, &ctx);
+                }
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            vec2(WIDTH, 880.0),
+                        )),
+                        ..Default::default()
+                    },
+                    |ui| super::super::show(&mut app, ui),
+                );
+                output.textures_delta.clear();
+                words = output
+                    .shapes
+                    .iter()
+                    .filter_map(|clipped| match &clipped.shape {
+                        egui::Shape::Text(text) if !text.galley.text().trim().is_empty() => {
+                            let shown = text.visual_bounding_rect().intersect(clipped.clip_rect);
+                            (shown.is_positive() && shown.min.y < 880.0).then(|| {
+                                (
+                                    text.galley.text().to_owned(),
+                                    text.visual_bounding_rect(),
+                                    clipped.clip_rect,
+                                )
+                            })
+                        }
+                        _ => None,
+                    })
+                    .collect();
+            }
+            for (text, rect, clip) in words {
+                // A shelf's clip stops at the screen edge; the page's own
+                // words never reach it.
+                let shelf = clip.right() <= WIDTH + 0.5
+                    && clip.left() >= -0.5
+                    && rect.right() > clip.right();
+                if rect.left() < -0.5 || (rect.right() > WIDTH + 0.5 && !shelf) {
+                    off.push(format!("{page:?} {surface:?}: {text:?} at {rect:?}"));
+                }
+            }
+            let _ = std::fs::remove_dir_all(root);
+        }
+        assert!(off.is_empty(), "words off the screen:\n{}", off.join("\n"));
+    }
+
     /// No phone page is wider than the screen: one wide control hides the
     /// right edge of everything laid out after it.
     #[cfg(feature = "demo")]

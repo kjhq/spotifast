@@ -178,6 +178,24 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                         .auto_shrink([false, true]),
                         egui::Vec2b::new(false, true),
                         |ui| {
+                            // Too narrow for two columns, as on a phone with
+                            // a keyboard: each description under its keys.
+                            if width < 420.0 {
+                                for (keys, description) in super::keys::shortcuts(locale) {
+                                    cell(ui, &keys, theme::semibold(13.0), palette.text);
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(description)
+                                                .font(theme::regular(13.5))
+                                                .color(palette.secondary),
+                                        )
+                                        .wrap()
+                                        .selectable(false),
+                                    );
+                                    ui.add_space(6.0);
+                                }
+                                return;
+                            }
                             egui::Grid::new("shortcuts")
                                 .num_columns(2)
                                 .spacing([24.0, 8.0])
