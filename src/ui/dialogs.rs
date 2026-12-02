@@ -495,7 +495,15 @@ fn edit_playlist(app: &mut App, ui: &mut egui::Ui) {
                             palette.secondary,
                         );
                     } else {
-                        if theme::pill_button(ui, &palette, &gettext(locale, "Change cover"), false)
+                        // Android has no image picker here yet; the button
+                        // would do nothing.
+                        if !cfg!(target_os = "android")
+                            && theme::pill_button(
+                                ui,
+                                &palette,
+                                &gettext(locale, "Change cover"),
+                                false,
+                            )
                             .clicked()
                         {
                             app.actions.push(Action::ChoosePlaylistCover(id.clone()));

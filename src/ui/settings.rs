@@ -707,7 +707,11 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let (status, detail, action) = match &app.local_playback {
         crate::backend::LocalPlayback::Ready { .. } => (
             pgettext(locale, "playback status", "Ready"),
-            gettext(locale, "This computer is a Spotify Connect device."),
+            if desktop {
+                gettext(locale, "This computer is a Spotify Connect device.")
+            } else {
+                gettext(locale, "This phone is a Spotify Connect device.")
+            },
             None,
         ),
         crate::backend::LocalPlayback::Authorizing => (
@@ -745,7 +749,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let built_in = !app.settings.soloist_enabled;
     let audio_processing = app.audio_processing_available();
     let visualizers = app.visualizers_available();
-    let playback = if built_in {
+    let playback = if built_in && !desktop {
+        gettext(locale, "Playback on this phone")
+    } else if built_in {
         gettext(locale, "Playback on this computer")
     } else {
         gettext(locale, "Application")
@@ -766,9 +772,10 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         start_choice,
         app.settings.keep_playing_in_background,
     );
-    let start_available = app
-        .autostart
-        .is_some_and(|state| state != fastframe_autostart::State::Unsupported);
+    let start_available = desktop
+        && app
+            .autostart
+            .is_some_and(|state| state != fastframe_autostart::State::Unsupported);
     let mut playback_rows = [
         RowText::new(
             // Translators: {status} is a playback state such as Ready or Not set up.
@@ -837,7 +844,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             ),
         )
         .when(cfg!(target_os = "macos")),
-        RowText::new(gettext(locale, "Local files"), local_files_detail(app)),
+        // Android has no folder picker here yet: the button would do nothing.
+        RowText::new(gettext(locale, "Local files"), local_files_detail(app)).when(desktop),
         RowText::new(
             show_in_dock.clone(),
             gettext(

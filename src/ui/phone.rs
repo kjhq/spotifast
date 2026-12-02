@@ -1718,6 +1718,9 @@ mod tests {
             "Keyboard shortcuts",
             "Open themes folder",
             "Compact library sidebar",
+            "Start with your computer",
+            "Choose folder",
+            "Playback on this computer",
         ] {
             assert!(
                 !seen.contains(desktop_only),
