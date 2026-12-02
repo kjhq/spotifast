@@ -136,7 +136,7 @@ struct Phone {
     /// The keyboard's text from before its last reset, read again until
     /// Android has applied the reset, so the field before's text does not
     /// land in the next.
-    stale: Option<String>,
+    stale: Option<crate::android_ime::Stale>,
 }
 
 impl Phone {
@@ -177,7 +177,7 @@ impl Phone {
                 options,
             );
             let before = self.android.text_input_state().text;
-            self.stale = (!before.is_empty()).then_some(before);
+            self.stale = crate::android_ime::Stale::new(before, std::time::Instant::now());
             self.android.set_text_input_state(TextInputState::default());
             self.typed = Some(String::new());
             self.keyboard_for = field;
@@ -188,8 +188,8 @@ impl Phone {
             return;
         };
         let text = self.android.text_input_state().text;
-        if let Some(stale) = &self.stale {
-            if text == *stale {
+        if let Some(stale) = &mut self.stale {
+            if stale.holds(&text, std::time::Instant::now()) {
                 ctx.request_repaint_after(std::time::Duration::from_millis(50));
                 return;
             }

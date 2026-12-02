@@ -13679,9 +13679,11 @@ impl App {
                 banner.dismissals = banner.dismissals.saturating_add(1);
                 self.settings_dirty = true;
             }
-            Action::CreatePlaylist { .. } if self.playlist_busy => {
+            Action::CreatePlaylist { .. } if self.new_playlist_songs.is_some() => {
                 // One at a time: the songs kept for a playlist being made
-                // must not go into another's, nor be replaced by them.
+                // must not go into another's, nor be replaced by them. They
+                // mark the creation itself; `playlist_busy` is also cleared
+                // by other playlist writes finishing.
                 self.toast_error(gettext(
                     self.locale,
                     "Wait for the playlist being made, then try again",
@@ -20509,12 +20511,23 @@ mod tests {
             MediaCommand::Play,
         ]);
         assert_eq!(toggles(&app), 2);
-        // A search plays only once its answer comes, after the batch.
-        let search = Action::PlaySearch {
-            kind: "track".into(),
-            query: "b".into(),
-        };
-        assert!(!playing_after(&search, false));
+        // A search plays only once its answer comes, after the batch: a
+        // pause after it while paused toggles nothing, so it neither resumes
+        // the paused song nor cancels the search.
+        app.actions.clear();
+        app.control_commands = Some(std::sync::Arc::new(std::sync::Mutex::new(vec![
+            ControlCommand::PlaySearch {
+                kind: "track".into(),
+                query: "b".into(),
+            },
+            ControlCommand::Pause,
+        ])));
+        app.handle_control_commands();
+        assert_eq!(toggles(&app), 0);
+        assert!(matches!(
+            app.actions.as_slice(),
+            [Action::PlaySearch { .. }]
+        ));
     }
 
     /// Play on an in-progress episode continues from the place the row or
@@ -32183,6 +32196,18 @@ mod tests {
             });
             app.apply_actions(&ctx);
         }
+        // Another playlist's edit finishing in between does not free it.
+        app.handle_api(ApiResponse::PlaylistItemsChanged {
+            id: "other".into(),
+            message: String::new(),
+            result: Ok(None),
+        });
+        app.actions.push(Action::CreatePlaylist {
+            name: "Second".into(),
+            public: false,
+            add_uris: vec!["spotify:track:b".into()],
+        });
+        app.apply_actions(&ctx);
         app.handle_api(ApiResponse::PlaylistCreated(Ok(Playlist {
             id: "first".into(),
             uri: "spotify:playlist:first".into(),
@@ -32206,9 +32231,10 @@ mod tests {
             add_uris: Vec::new(),
         });
         app.apply_actions(&ctx);
-        assert!(app.playlist_busy);
+        assert!(app.new_playlist_songs.is_some());
         app.reset_data();
         assert!(!app.playlist_busy);
+        assert!(app.new_playlist_songs.is_none());
     }
 
     /// Back closing the dialog while the playlist is made keeps its songs.
