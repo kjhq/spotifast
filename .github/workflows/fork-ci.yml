@@ -61,10 +61,14 @@ jobs:
     name: test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
+    # GitHub's macOS arm64 runners often sit queued for 15 minutes and then
+    # give up ("not acquired by a runner"). Pull requests test on Linux and
+    # Windows only; macOS runs after a merge to main and never fails the run.
+    continue-on-error: ${{ matrix.os == 'macos-latest' }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest","windows-latest"]' || '["ubuntu-latest","macos-latest","windows-latest"]') }}
     env:
       CMAKE_GENERATOR: Ninja
     steps:
