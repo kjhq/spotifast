@@ -222,14 +222,29 @@ class Crawl:
 
     def monkey(self, events: int, seed: int) -> None:
         """Android's monkey: random taps and swipes on this app only, no
-        system keys or app switches, then the same health checks."""
-        out = self.adb(
-            "shell", "monkey", "-p", PACKAGE,
-            "--pct-syskeys", "0", "--pct-appswitch", "0", "--pct-anyevent", "0",
-            "--pct-nav", "0", "--pct-majornav", "5", "--pct-trackball", "0",
-            "--pct-touch", "50", "--pct-motion", "35",
-            "--throttle", "60", "-s", str(seed), "-v", str(events),
-        )
+        system keys or app switches, then the same health checks.
+
+        A swipe from the top would still open quick settings and toggle
+        airplane mode or Do Not Disturb, so the shade is locked shut for the
+        run and those two are put back as they were."""
+        airplane = self.adb("shell", "settings", "get", "global", "airplane_mode_on").strip()
+        zen = self.adb("shell", "settings", "get", "global", "zen_mode").strip()
+        self.adb("shell", "cmd", "statusbar", "send-disable-flag", "statusbar-expansion", "recents", "home")
+        try:
+            out = self.adb(
+                "shell", "monkey", "-p", PACKAGE,
+                "--pct-syskeys", "0", "--pct-appswitch", "0", "--pct-anyevent", "0",
+                "--pct-nav", "0", "--pct-majornav", "5", "--pct-trackball", "0",
+                "--pct-touch", "50", "--pct-motion", "35",
+                "--throttle", "60", "-s", str(seed), "-v", str(events),
+            )
+        finally:
+            self.adb("shell", "cmd", "statusbar", "send-disable-flag", "none")
+            self.adb("shell", "cmd", "statusbar", "collapse")
+            if airplane == "0":
+                self.adb("shell", "cmd", "connectivity", "airplane-mode", "disable")
+            if zen == "0":
+                self.adb("shell", "cmd", "notification", "set_dnd", "off")
         (self.out / f"monkey-{seed}.log").write_text(out)
         if "// CRASH" in out or "// NOT RESPONDING" in out:
             self.flags.append(f"**monkey seed {seed}**: monkey saw a crash or freeze; see monkey-{seed}.log")
@@ -237,9 +252,6 @@ class Crawl:
         self.shot(f"after-monkey-{seed}")
         if not self.healthy(f"monkey seed {seed}"):
             self.relaunch()
-        # The shade can be pulled down by a swipe from the top; leave the
-        # emulator as it was.
-        self.adb("shell", "cmd", "notification", "set_dnd", "off")
 
     # Report ------------------------------------------------------------------
 
