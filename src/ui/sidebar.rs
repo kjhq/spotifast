@@ -411,6 +411,20 @@ fn sort_menu(app: &mut App, ui: &mut egui::Ui, shelf: Filter, selected: LibraryS
         .frame(super::widgets::menu_frame(&app.palette))
         .phone_sheet(&app.palette)
         .show(|ui| {
+            if phone {
+                super::widgets::menu_width(ui, 0.0, 0.0);
+                super::widgets::sheet_title(ui, &app.palette, &gettext(locale, "Sort by"));
+                for (sort, label) in &labels {
+                    if !sort_offered(app, shelf, *sort) {
+                        continue;
+                    }
+                    if super::widgets::sheet_choice(ui, &app.palette, label, *sort == selected) {
+                        app.actions
+                            .push(Action::SetLibrarySort { shelf, sort: *sort });
+                    }
+                }
+                return;
+            }
             let width = labels
                 .iter()
                 .map(|(_, label)| {
@@ -423,10 +437,7 @@ fn sort_menu(app: &mut App, ui: &mut egui::Ui, shelf: Filter, selected: LibraryS
                 + 52.0;
             ui.set_width(width.min(ui.ctx().content_rect().width() - 24.0));
             for (sort, label) in &labels {
-                if !sort.supports(shelf)
-                    || (*sort == LibrarySort::Library && shelf == Filter::Playlists)
-                    || (*sort == LibrarySort::Local && app.settings.sidebar_order.is_empty())
-                {
+                if !sort_offered(app, shelf, *sort) {
                     continue;
                 }
                 if super::widgets::menu_item(
@@ -440,6 +451,14 @@ fn sort_menu(app: &mut App, ui: &mut egui::Ui, shelf: Filter, selected: LibraryS
                 }
             }
         });
+}
+
+/// Whether a shelf offers an order: some orders mean nothing on a shelf,
+/// and a local order needs one saved first.
+fn sort_offered(app: &App, shelf: Filter, sort: LibrarySort) -> bool {
+    sort.supports(shelf)
+        && !(sort == LibrarySort::Library && shelf == Filter::Playlists)
+        && !(sort == LibrarySort::Local && app.settings.sidebar_order.is_empty())
 }
 
 fn saved_time(value: Option<&str>) -> Option<i64> {

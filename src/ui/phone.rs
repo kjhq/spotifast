@@ -1485,6 +1485,108 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    /// On the phone a tap on a song plays it, as in Spotify's app; on a
+    /// computer a click only picks the row. Its list has no column
+    /// headings or dates, which Spotify's phone lists leave out.
+    #[cfg(feature = "demo")]
+    #[test]
+    fn a_tap_on_a_song_plays_it() {
+        let (mut app, ctx, root) = demo_phone("phone-song-tap");
+        app.open(Page::Playlist("pl1".into()));
+        for action in std::mem::take(&mut app.actions) {
+            app.apply(action, &ctx);
+        }
+        for _ in 0..3 {
+            frame(&mut app, &ctx, Vec::new());
+        }
+        let shown = text_positions(&frame(&mut app, &ctx, Vec::new()));
+        assert!(!shown.contains_key("Title"), "a column heading: {shown:?}");
+        // The first song's name: the highest line left of the middle below
+        // the header.
+        let (song, at) = shown
+            .iter()
+            .filter(|(words, at)| {
+                at.y > 380.0 && at.y < 700.0 && at.x > 50.0 && at.x < 120.0 && words.len() > 2
+            })
+            .min_by(|a, b| a.1.y.total_cmp(&b.1.y))
+            .map(|(words, at)| (words.clone(), *at))
+            .unwrap_or_else(|| panic!("no song on the playlist: {shown:?}"));
+        tap(&mut app, &ctx, at + vec2(4.0, 4.0));
+        assert!(
+            app.actions
+                .iter()
+                .any(|action| matches!(action, Action::PlayFromRow { .. } | Action::TogglePlay)),
+            "a tap on {song} did not play it: {:?}",
+            app.actions
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// Every menu on the phone is a sheet across the whole screen, as
+    /// Spotify's are: a menu that sets its own width opened as a narrow
+    /// box in a corner. The sort sheet is titled and marks its choice.
+    #[cfg(feature = "demo")]
+    #[test]
+    fn the_sort_and_account_menus_open_as_full_sheets() {
+        let (mut app, ctx, root) = demo_phone("phone-full-sheets");
+        app.open(Page::Library);
+        for action in std::mem::take(&mut app.actions) {
+            app.apply(action, &ctx);
+        }
+        for _ in 0..3 {
+            frame(&mut app, &ctx, Vec::new());
+        }
+        let shown = text_positions(&frame(&mut app, &ctx, Vec::new()));
+        let sort = shown
+            .iter()
+            .find(|(words, _)| words.as_str() == "Recently played")
+            .map(|(_, at)| *at)
+            .unwrap_or_else(|| panic!("no sort label: {shown:?}"));
+        tap(&mut app, &ctx, sort + vec2(4.0, 6.0));
+        let open = text_positions(&frame(&mut app, &ctx, Vec::new()));
+        let title = open
+            .get("Sort by")
+            .unwrap_or_else(|| panic!("no sort sheet: {open:?}"));
+        assert!(title.y > 440.0, "the sort sheet is not at the foot: {title:?}");
+        assert_sheet_spans(&ctx, "sort");
+        // Closed by a tap above it, then the account menu from the avatar
+        // left of the page's title.
+        tap(&mut app, &ctx, egui::pos2(206.0, 200.0));
+        let shown = text_positions(&frame(&mut app, &ctx, Vec::new()));
+        assert!(!shown.contains_key("Sort by"), "the sort sheet stayed open");
+        let heading = shown["Your Library"];
+        tap(&mut app, &ctx, egui::pos2(24.0, heading.y + 12.0));
+        let open = text_positions(&frame(&mut app, &ctx, Vec::new()));
+        assert!(
+            open.contains_key("Settings"),
+            "no account menu from the avatar: {open:?}"
+        );
+        assert_sheet_spans(&ctx, "account");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// The open popup's area is as wide as the 412-point test screen.
+    fn assert_sheet_spans(ctx: &egui::Context, which: &str) {
+        let widths: Vec<f32> = ctx.memory(|memory| {
+            memory
+                .areas()
+                .visible_layer_ids()
+                .into_iter()
+                .filter(|layer| layer.order == egui::Order::Foreground)
+                .filter_map(|layer| memory.area_rect(layer.id))
+                .map(|rect| rect.width())
+                .collect()
+        });
+        assert!(
+            widths.iter().any(|width| *width > 400.0),
+            "the {which} menu is not a full-width sheet: widths {widths:?}"
+        );
+        assert!(
+            widths.iter().all(|width| *width > 400.0),
+            "a narrow popup beside the {which} sheet: widths {widths:?}"
+        );
+    }
+
     /// The bug that shipped: a finger swiping up the phone's pages moved
     /// nothing, because rows took the drag for drag and drop. Every page
     /// with more than a screenful must move under a swipe, from wherever

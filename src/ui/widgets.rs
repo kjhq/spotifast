@@ -461,6 +461,15 @@ pub fn load_more_when_near_end(ui: &Ui, app: &mut App, page: Page, can_load: boo
 }
 
 /// One entry in a popup menu. Closes the menu when chosen.
+/// The More button's icon: Spotify's phone app stands its dots upright.
+pub fn more_icon() -> Icon {
+    if super::phone::enabled() {
+        Icon::EllipsisVertical
+    } else {
+        Icon::Ellipsis
+    }
+}
+
 /// A menu row's height, icon size and text size: finger sized on the
 /// phone, as Spotify's sheets are, and compact for a mouse.
 fn menu_metrics() -> (f32, f32, f32) {
@@ -590,6 +599,51 @@ pub fn sheet_header(
     });
     ui.add_space(10.0);
     menu_separator(ui, palette);
+}
+
+/// The bold title over a phone sheet of choices, as Spotify's "Sort by".
+pub fn sheet_title(ui: &mut Ui, palette: &Palette, title: &str) {
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        ui.add_space(12.0);
+        theme::text(ui, title, theme::bold(16.0), palette.text);
+    });
+    ui.add_space(8.0);
+}
+
+/// One choice in a phone sheet: the chosen one green with a check at its
+/// end, as Spotify marks it. Returns whether it was tapped.
+pub fn sheet_choice(ui: &mut Ui, palette: &Palette, label: &str, chosen: bool) -> bool {
+    let (height, icon_size, font) = menu_metrics();
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
+    if response.clicked() {
+        ui.close();
+    }
+    if ui.is_rect_visible(rect) {
+        if response.is_pointer_button_down_on() {
+            ui.painter()
+                .rect_filled(rect, CornerRadius::same(6), palette.surface_hover);
+        }
+        let color = if chosen { palette.accent } else { palette.text };
+        ui.painter().text(
+            pos2(rect.left() + 12.0, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            label,
+            theme::regular(font),
+            color,
+        );
+        if chosen {
+            Icon::Check.image(palette.accent, icon_size).paint_at(
+                ui,
+                Rect::from_center_size(
+                    pos2(rect.right() - 12.0 - icon_size / 2.0, rect.center().y),
+                    Vec2::splat(icon_size),
+                ),
+            );
+        }
+    }
+    response.clicked()
 }
 
 pub fn menu_item(ui: &mut Ui, palette: &Palette, icon: Option<Icon>, label: &str) -> bool {
@@ -1832,6 +1886,9 @@ pub(crate) fn row_playable(item: &PlayableItem) -> bool {
 }
 
 /// Describes one row of a track table.
+/// A song's row on the phone, as tall as Spotify's.
+pub const PHONE_ROW_HEIGHT: f32 = 64.0;
+
 pub struct TrackRow<'a> {
     pub index: usize,
     pub number: Option<usize>,
@@ -1922,6 +1979,21 @@ fn plays_fit(width: f32) -> bool {
 }
 
 fn columns(width: f32, row: &TrackRow<'_>) -> Columns {
+    if super::phone::enabled() {
+        // Spotify's phone rows: the cover, the song and its artists, the
+        // saved mark and the menu. Numbers, dates and lengths stay off.
+        return Columns {
+            number: 0.0,
+            cover: if row.show_cover { 60.0 } else { 0.0 },
+            album: 0.0,
+            added_by: 0.0,
+            added: 0.0,
+            plays: 0.0,
+            heart: 40.0,
+            duration: 0.0,
+            more: 44.0,
+        };
+    }
     let extra_wide = width > 920.0;
     let wide = width > 760.0;
     let medium = width > 560.0;
@@ -1998,7 +2070,10 @@ fn track_row_contents(
     row: TrackRow<'_>,
 ) -> (egui::Response, Option<RowPick>) {
     let palette = app.palette;
-    let row_height = if row.thin {
+    let phone = super::phone::enabled();
+    let row_height = if phone {
+        PHONE_ROW_HEIGHT
+    } else if row.thin {
         theme::THIN_ROW_HEIGHT
     } else if row.compact {
         theme::COMPACT_ROW_HEIGHT
@@ -2147,7 +2222,13 @@ fn track_row_contents(
     }
     // Cover.
     if cols.cover > 0.0 {
-        let size = if row.compact { 36.0 } else { 40.0 };
+        let size = if phone {
+            48.0
+        } else if row.compact {
+            36.0
+        } else {
+            40.0
+        };
         let cover_rect = Rect::from_center_size(
             pos2(x + size / 2.0 + 2.0, rect.center().y),
             Vec2::splat(size),
@@ -2219,7 +2300,7 @@ fn track_row_contents(
     } else {
         palette.secondary
     };
-    if row.thin {
+    if row.thin && !phone {
         let mut child = ui.new_child(
             UiBuilder::new()
                 .max_rect(title_rect)
@@ -2319,11 +2400,12 @@ fn track_row_contents(
         child.set_clip_rect(title_rect.intersect(ui.clip_rect()));
         child.spacing_mut().item_spacing = vec2(6.0, 1.0);
         child.spacing_mut().interact_size.y = 16.0;
-        let vertical_pad = ((row_height - 37.0) / 2.0).max(4.0);
+        let (title_size, subtitle_size) = if phone { (16.0, 14.0) } else { (14.5, 12.5) };
+        let vertical_pad = ((row_height - (title_size + subtitle_size + 10.0)) / 2.0).max(4.0);
         child.add_space(vertical_pad);
         child.horizontal(|ui| {
             ui.set_max_width(title_rect.width());
-            theme::text(ui, row.item.name(), theme::medium(14.5), title_color);
+            theme::text(ui, row.item.name(), theme::medium(title_size), title_color);
         });
         child.horizontal(|ui| {
             ui.set_max_width(title_rect.width());
@@ -2336,11 +2418,12 @@ fn track_row_contents(
                         ui,
                         app,
                         &track.artists,
-                        theme::regular(12.5),
+                        theme::regular(subtitle_size),
                         subtitle_color,
                     );
                     if let Some(added) = row.added_at.filter(|a| !a.starts_with("1970-01-01"))
                         && cols.added == 0.0
+                        && !phone
                     {
                         theme::text(
                             ui,
@@ -2364,7 +2447,8 @@ fn track_row_contents(
                         .map(|show| show.name.clone())
                         .unwrap_or_default();
                     let show_id = episode.show.as_ref().map(|show| show.id.clone());
-                    let response = theme::link(ui, subtitle, theme::regular(12.5), subtitle_color);
+                    let response =
+                        theme::link(ui, subtitle, theme::regular(subtitle_size), subtitle_color);
                     if response.clicked()
                         && let Some(id) = show_id
                     {
@@ -2372,6 +2456,7 @@ fn track_row_contents(
                     }
                     if let Some(added) = row.added_at.filter(|a| !a.starts_with("1970-01-01"))
                         && cols.added == 0.0
+                        && !phone
                     {
                         theme::text(
                             ui,
@@ -2483,8 +2568,23 @@ fn track_row_contents(
         x += cols.plays;
     }
 
-    // Heart.
-    if cols.heart > 0.0 {
+    // Heart: on the phone Spotify's green check, shown on saved songs.
+    if cols.heart > 0.0 && phone {
+        let saved = app.is_saved(row.item.uri());
+        let cell = Rect::from_min_size(pos2(x, rect.top()), vec2(cols.heart, row_height));
+        if row.item.is_track() && saved == Some(true) {
+            let centre = cell.center();
+            ui.painter().circle_filled(centre, 10.0, palette.accent);
+            theme::paint_icon(
+                ui,
+                Icon::Check,
+                Rect::from_center_size(centre, Vec2::splat(13.0)),
+                13.0,
+                Color32::BLACK,
+            );
+        }
+        x += cols.heart;
+    } else if cols.heart > 0.0 {
         let saved = app.is_saved(row.item.uri());
         let heart_rect = Rect::from_min_size(pos2(x, rect.top()), vec2(cols.heart, row_height));
         if row.item.is_track() {
@@ -2520,13 +2620,15 @@ fn track_row_contents(
 
     // Duration.
     let duration_rect = Rect::from_min_size(pos2(x, rect.top()), vec2(cols.duration, row_height));
-    painter.text(
-        pos2(duration_rect.right() - 6.0, duration_rect.center().y),
-        egui::Align2::RIGHT_CENTER,
-        util::format_duration_ms(row.item.duration_ms()),
-        theme::regular(13.0),
-        palette.secondary,
-    );
+    if cols.duration > 0.0 {
+        painter.text(
+            pos2(duration_rect.right() - 6.0, duration_rect.center().y),
+            egui::Align2::RIGHT_CENTER,
+            util::format_duration_ms(row.item.duration_ms()),
+            theme::regular(13.0),
+            palette.secondary,
+        );
+    }
     x += cols.duration;
 
     // More.
@@ -2541,7 +2643,8 @@ fn track_row_contents(
                 .max_rect(more_rect)
                 .layout(Layout::centered_and_justified(egui::Direction::LeftToRight)),
         );
-        if !hovered
+        if !phone
+            && !hovered
             && !egui::Popup::is_id_open(ui.ctx(), menu_id)
             && !child.memory(|memory| memory.has_focus(child.next_auto_id()))
         {
@@ -2549,8 +2652,12 @@ fn track_row_contents(
         }
         let more = theme::icon_button(
             &mut child,
-            Icon::Ellipsis,
-            18.0,
+            if phone {
+                Icon::EllipsisVertical
+            } else {
+                Icon::Ellipsis
+            },
+            if phone { 20.0 } else { 18.0 },
             palette.secondary,
             palette.text,
             &gettext(app.locale, "More"),
@@ -2580,6 +2687,18 @@ fn track_row_contents(
             uri: row.item.uri().to_string(),
             index: row.index as u32,
         });
+    } else if ui.is_enabled() && response.clicked() && phone && !unavailable {
+        // A tap on a phone plays the song, or pauses it when it is the one
+        // playing, as Spotify's app does; there is no picking rows there.
+        if is_current {
+            app.actions.push(Action::TogglePlay);
+        } else {
+            app.actions.push(Action::PlayFromRow {
+                context: row.context.clone(),
+                uri: row.item.uri().to_string(),
+                index: row.index as u32,
+            });
+        }
     } else if ui.is_enabled() && response.clicked() {
         // The cell that holds the play control: the number column when
         // there is one, the cover when there is not.

@@ -653,10 +653,10 @@ pub(crate) fn account_button(app: &mut App, ui: &mut egui::Ui) {
     let response = response.on_hover_text(&name);
     egui::Popup::menu(&response)
         .frame(super::widgets::menu_frame(&palette))
-        .phone_sheet(&palette)
         .align(egui::RectAlign::BOTTOM_END)
+        .phone_sheet(&palette)
         .show(|ui| {
-            ui.set_width(200.0);
+            super::widgets::menu_width(ui, 200.0, 200.0);
             ui.add_space(4.0);
             // The plan sits right under the name, as one block:
             // a row of its own each would put a control's height

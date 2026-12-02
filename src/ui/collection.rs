@@ -97,12 +97,24 @@ pub(super) fn hero_images<'a>(
 }
 
 pub(super) fn hero(app: &mut App, ui: &mut egui::Ui, hero: Hero<'_>) {
-    let palette = app.palette;
     let art = app.backend.art().clone();
     let softened = hero
         .images
         .thumbnail
         .and_then(|uri| app.softened_covers.texture(ui.ctx(), &art, uri));
+    if super::phone::enabled() {
+        // Spotify's phone pages: a large cover in the middle, and the name
+        // and the rest under it.
+        ui.add_space(4.0);
+        let cover_size = (ui.available_width() * 0.62).min(280.0);
+        ui.vertical_centered(|ui| {
+            hero_cover(app, ui, &hero, softened.as_ref(), cover_size);
+        });
+        ui.add_space(18.0);
+        ui.vertical(|ui| hero_text(app, ui, &hero, cover_size, true));
+        ui.add_space(12.0);
+        return;
+    }
     ui.add_space(12.0);
     let cover_size = if ui.available_width() > 720.0 {
         HERO_ART
@@ -111,122 +123,136 @@ pub(super) fn hero(app: &mut App, ui: &mut egui::Ui, hero: Hero<'_>) {
     };
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 24.0;
-        // Clicking the cover shows it enlarged (#586).
-        let enlarged = hero.images.enlarged.filter(|_| !hero.liked);
-        let (rect, response) = ui.allocate_exact_size(
-            Vec2::splat(cover_size),
-            if enlarged.is_some() {
-                Sense::click()
-            } else {
-                Sense::hover()
-            },
-        );
-        if let Some(url) = enlarged {
-            let label = gettext(app.locale, "Enlarge cover");
-            response.widget_info(|| {
-                egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label.as_ref())
-            });
-            theme::focus_ring(ui, &response);
-            if response
-                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .clicked()
-            {
-                app.actions.push(Action::ShowDialog(Dialog::CoverArt {
-                    url: url.to_string(),
-                    shown: hero.images.image.map(str::to_string),
-                    title: hero.title.to_string(),
-                }));
-            }
-        }
-        let radius = if hero.round { cover_size / 2.0 } else { 6.0 };
-        widgets::paint_shadow(ui, &palette, rect, radius);
-        if hero.liked {
-            super::sidebar::liked_cover(ui, rect, radius);
-        } else {
-            widgets::paint_cover_with_thumbnail(
-                ui,
-                &palette,
-                widgets::CoverSources {
-                    requested: hero.images.image,
-                    previous: hero.images.previous,
-                    softened: softened.as_ref(),
-                    thumbnail: hero.images.thumbnail,
-                    align_thumbnail: hero.images.align_thumbnail,
-                },
-                rect,
-                radius,
-                if hero.round { Icon::User } else { Icon::Music },
-                Some(app.backend.art()),
-            );
-        }
-        ui.vertical(|ui| {
-            let width = ui.available_width();
-            ui.set_width(width);
-            ui.spacing_mut().item_spacing.y = 6.0;
-            ui.add_space(cover_size * 0.08);
-            theme::text(ui, hero.kind.as_ref(), theme::medium(12.5), palette.text);
-            let mut size = if cover_size > 200.0 { 56.0 } else { 40.0 };
-            loop {
-                let galley = ui.painter().layout_no_wrap(
-                    hero.title.to_string(),
-                    theme::bold(size),
-                    palette.text,
-                );
-                if galley.size().x <= width || size <= 22.0 {
-                    break;
-                }
-                size -= 6.0;
-            }
-            theme::text(ui, hero.title, theme::bold(size), palette.text);
-            if let Some(description) = &hero.description
-                && !description.is_empty()
-            {
-                hero_description(app, ui, &palette, description);
-            }
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                if let Some(avatar) = &hero.avatar {
-                    let size = 18.0;
-                    let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
-                    let url = match avatar {
-                        Avatar::Placeholder => None,
-                        Avatar::Url(url) => Some(url.as_str()),
-                    };
-                    widgets::paint_cover(
-                        ui,
-                        &palette,
-                        url,
-                        rect,
-                        size / 2.0,
-                        Icon::User,
-                        Some(&art),
-                    );
-                }
-                for (index, (text, page)) in hero.byline.iter().enumerate() {
-                    if index > 0 {
-                        theme::text(ui, "•", theme::regular(13.5), palette.secondary);
-                    }
-                    let response = match page {
-                        Some(page) => {
-                            let response =
-                                theme::link(ui, text, theme::semibold(13.5), palette.text);
-                            if response.clicked() {
-                                app.actions.push(Action::Open(page.clone()));
-                            }
-                            response
-                        }
-                        None => theme::text(ui, text, theme::regular(13.5), palette.secondary),
-                    };
-                    if let Some((at, tooltip)) = &hero.byline_tooltip
-                        && *at == index
-                    {
-                        response.on_hover_text(tooltip);
-                    }
-                }
-            });
-        });
+        hero_cover(app, ui, &hero, softened.as_ref(), cover_size);
+        ui.vertical(|ui| hero_text(app, ui, &hero, cover_size, false));
     });
     ui.add_space(20.0);
+}
+
+/// The header's cover, which a click shows enlarged.
+fn hero_cover(
+    app: &mut App,
+    ui: &mut egui::Ui,
+    hero: &Hero<'_>,
+    softened: Option<&egui::TextureHandle>,
+    cover_size: f32,
+) {
+    let palette = app.palette;
+    // Clicking the cover shows it enlarged (#586).
+    let enlarged = hero.images.enlarged.filter(|_| !hero.liked);
+    let (rect, response) = ui.allocate_exact_size(
+        Vec2::splat(cover_size),
+        if enlarged.is_some() {
+            Sense::click()
+        } else {
+            Sense::hover()
+        },
+    );
+    if let Some(url) = enlarged {
+        let label = gettext(app.locale, "Enlarge cover");
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label.as_ref())
+        });
+        theme::focus_ring(ui, &response);
+        if response
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .clicked()
+        {
+            app.actions.push(Action::ShowDialog(Dialog::CoverArt {
+                url: url.to_string(),
+                shown: hero.images.image.map(str::to_string),
+                title: hero.title.to_string(),
+            }));
+        }
+    }
+    let radius = if hero.round { cover_size / 2.0 } else { 6.0 };
+    widgets::paint_shadow(ui, &palette, rect, radius);
+    if hero.liked {
+        super::sidebar::liked_cover(ui, rect, radius);
+    } else {
+        widgets::paint_cover_with_thumbnail(
+            ui,
+            &palette,
+            widgets::CoverSources {
+                requested: hero.images.image,
+                previous: hero.images.previous,
+                softened,
+                thumbnail: hero.images.thumbnail,
+                align_thumbnail: hero.images.align_thumbnail,
+            },
+            rect,
+            radius,
+            if hero.round { Icon::User } else { Icon::Music },
+            Some(app.backend.art()),
+        );
+    }
+}
+
+/// The header's words: the kind, the name, the description and the byline.
+fn hero_text(app: &mut App, ui: &mut egui::Ui, hero: &Hero<'_>, cover_size: f32, phone: bool) {
+    let palette = app.palette;
+    let art = app.backend.art().clone();
+    let width = ui.available_width();
+    ui.set_width(width);
+    ui.spacing_mut().item_spacing.y = 6.0;
+    if !phone {
+        ui.add_space(cover_size * 0.08);
+        theme::text(ui, hero.kind.as_ref(), theme::medium(12.5), palette.text);
+    }
+    let mut size = if phone {
+        24.0
+    } else if cover_size > 200.0 {
+        56.0
+    } else {
+        40.0
+    };
+    loop {
+        let galley =
+            ui.painter()
+                .layout_no_wrap(hero.title.to_string(), theme::bold(size), palette.text);
+        if galley.size().x <= width || size <= 22.0 {
+            break;
+        }
+        size -= 6.0;
+    }
+    theme::text(ui, hero.title, theme::bold(size), palette.text);
+    if let Some(description) = &hero.description
+        && !description.is_empty()
+    {
+        hero_description(app, ui, &palette, description);
+    }
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        if let Some(avatar) = &hero.avatar {
+            let size = 18.0;
+            let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+            let url = match avatar {
+                Avatar::Placeholder => None,
+                Avatar::Url(url) => Some(url.as_str()),
+            };
+            widgets::paint_cover(ui, &palette, url, rect, size / 2.0, Icon::User, Some(&art));
+        }
+        for (index, (text, page)) in hero.byline.iter().enumerate() {
+            if index > 0 {
+                theme::text(ui, "•", theme::regular(13.5), palette.secondary);
+            }
+            let response = match page {
+                Some(page) => {
+                    let response = theme::link(ui, text, theme::semibold(13.5), palette.text);
+                    if response.clicked() {
+                        app.actions.push(Action::Open(page.clone()));
+                    }
+                    response
+                }
+                None => theme::text(ui, text, theme::regular(13.5), palette.secondary),
+            };
+            if let Some((at, tooltip)) = &hero.byline_tooltip
+                && *at == index
+            {
+                response.on_hover_text(tooltip);
+            }
+        }
+    });
 }
 
 /// A description on one line, its links clickable as in Spotify: a Spotify
@@ -330,183 +356,31 @@ pub fn actions_row(
     actions: Actions<'_>,
     filter: Option<&mut String>,
 ) {
+    let is_filtered = filter.as_ref().is_some_and(|f| !f.trim().is_empty());
+    if super::phone::enabled() {
+        // Spotify's phone pages: saving and the menu on the left, shuffle
+        // and the big play button on the right.
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 18.0;
+            saved_buttons(app, ui, &actions);
+            more_button(app, ui, &actions);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 18.0;
+                play_button(app, ui, &actions, is_filtered);
+                shuffle_button(app, ui, &actions);
+            });
+        });
+        ui.add_space(14.0);
+        return;
+    }
     let palette = app.palette;
     let locale = app.locale;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 18.0;
-        if let Some(uri) = &actions.play_uri {
-            let context_here = app.playing_context_uri().as_deref() == Some(uri.as_str());
-            let now_playing_here = context_here && app.believed_playing();
-            let is_filtered = filter.as_ref().is_some_and(|f| !f.trim().is_empty());
-            // A radio is mixed afresh each time Spotify is asked, so it
-            // always plays the songs on screen.
-            let play_view = actions.view.is_some()
-                && (!app.playing_context_shuffle()
-                    || is_filtered
-                    || actions.save_radio.is_some()
-                    || actions.plays_shown_rows);
-            let can_start = actions.view.as_ref().is_none_or(|uris| !uris.is_empty());
-            let icon = if now_playing_here {
-                Icon::PauseFilled
-            } else {
-                Icon::PlayFilled
-            };
-            if app.play_pending(uri) {
-                theme::circle_spinner(
-                    ui,
-                    56.0,
-                    palette.accent,
-                    palette.on_accent,
-                    &gettext(locale, "Starting…"),
-                );
-            } else if ui
-                .add_enabled_ui(context_here || can_start, |ui| {
-                    theme::circle_button(
-                        ui,
-                        icon,
-                        56.0,
-                        palette.accent,
-                        palette.accent_hover,
-                        palette.on_accent,
-                        &if now_playing_here {
-                            gettext(locale, "Pause")
-                        } else {
-                            gettext(locale, "Play")
-                        },
-                    )
-                })
-                .inner
-                .on_disabled_hover_text(gettext(locale, "No playable songs in this view").as_ref())
-                .clicked()
-            {
-                // The context this page belongs to resumes where it was,
-                // paused or playing; only another context starts over.
-                if context_here {
-                    app.actions.push(Action::TogglePlay);
-                } else if let Some(uris) = actions.view.clone()
-                    && play_view
-                {
-                    app.actions.push(Action::PlayFromRow {
-                        context: RowContext::View {
-                            uris: Arc::clone(&uris),
-                            context_uri: uri.clone(),
-                            // Header playback needs no edit rights; row
-                            // menus carry theirs via the table conversion.
-                            editable_playlist: None,
-                        },
-                        uri: String::new(),
-                        index: 0,
-                    });
-                } else {
-                    app.actions.push(Action::PlayContext {
-                        uri: uri.clone(),
-                        offset_uri: None,
-                        offset_index: None,
-                    });
-                }
-            }
-            let shuffle = app.playing_context_shuffle();
-            if theme::icon_button(
-                ui,
-                Icon::Shuffle,
-                26.0,
-                if shuffle {
-                    palette.accent
-                } else {
-                    palette.secondary
-                },
-                // Keep shuffle green under the pointer, or turning it on
-                // looks like nothing happened until the pointer leaves.
-                if shuffle {
-                    palette.accent_hover
-                } else {
-                    palette.text
-                },
-                &if shuffle {
-                    gettext(locale, "Shuffle off")
-                } else {
-                    gettext(locale, "Shuffle")
-                },
-            )
-            .clicked()
-            {
-                app.actions.push(Action::SetShuffle(!shuffle));
-            }
-        }
-        if let Some((uri, saved)) = &actions.saved {
-            // A saved button stays green under the pointer, like shuffle.
-            let (icon, tooltip, color, hover) = if *saved {
-                (
-                    actions.saved_icons.1,
-                    &actions.saved_tooltips.1,
-                    palette.accent,
-                    palette.accent_hover,
-                )
-            } else {
-                (
-                    actions.saved_icons.0,
-                    &actions.saved_tooltips.0,
-                    palette.secondary,
-                    palette.text,
-                )
-            };
-            if theme::icon_button(ui, icon, 26.0, color, hover, tooltip).clicked() {
-                app.actions.push(Action::ToggleSaved(uri.clone()));
-            }
-        }
-        if let Some(seed) = &actions.save_radio
-            && theme::icon_button(
-                ui,
-                Icon::CirclePlus,
-                26.0,
-                palette.secondary,
-                palette.text,
-                &gettext(locale, "Save as playlist"),
-            )
-            .clicked()
-        {
-            app.actions.push(Action::SaveRadio(seed.clone()));
-        }
-        if let Some(uri) = &actions.play_uri {
-            let more = theme::icon_button(
-                ui,
-                Icon::Ellipsis,
-                26.0,
-                palette.secondary,
-                palette.text,
-                &gettext(locale, "More"),
-            );
-            egui::Popup::menu(&more)
-                .frame(widgets::menu_frame(&palette))
-                .phone_sheet(&palette)
-                .show(|ui| {
-                    if let Some(seed) = &actions.save_radio {
-                        // As narrow as every other item menu.
-                        ui.set_min_width(200.0);
-                        ui.set_max_width(300.0);
-                        if widgets::menu_item(
-                            ui,
-                            &palette,
-                            Some(Icon::CirclePlus),
-                            &gettext(locale, "Save as playlist"),
-                        ) {
-                            app.actions.push(Action::SaveRadio(seed.clone()));
-                        }
-                    } else {
-                        widgets::context_menu_items(
-                            ui,
-                            app,
-                            uri,
-                            actions.name,
-                            actions.owned_playlist.as_ref(),
-                        );
-                    }
-                    if let Some((page, loading)) = &actions.reload {
-                        widgets::menu_separator(ui, &palette);
-                        refresh_menu_item(app, ui, page, *loading);
-                    }
-                });
-        }
+        play_button(app, ui, &actions, is_filtered);
+        shuffle_button(app, ui, &actions);
+        saved_buttons(app, ui, &actions);
+        more_button(app, ui, &actions);
         if let Some(filter) = filter {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 widgets::search_field(
@@ -522,6 +396,204 @@ pub fn actions_row(
         }
     });
     ui.add_space(14.0);
+}
+
+/// The big play button of a page's actions row.
+fn play_button(app: &mut App, ui: &mut egui::Ui, actions: &Actions<'_>, is_filtered: bool) {
+    let palette = app.palette;
+    let locale = app.locale;
+    if let Some(uri) = &actions.play_uri {
+        let context_here = app.playing_context_uri().as_deref() == Some(uri.as_str());
+        let now_playing_here = context_here && app.believed_playing();
+        // A radio is mixed afresh each time Spotify is asked, so it
+        // always plays the songs on screen.
+        let play_view = actions.view.is_some()
+            && (!app.playing_context_shuffle()
+                || is_filtered
+                || actions.save_radio.is_some()
+                || actions.plays_shown_rows);
+        let can_start = actions.view.as_ref().is_none_or(|uris| !uris.is_empty());
+        let icon = if now_playing_here {
+            Icon::PauseFilled
+        } else {
+            Icon::PlayFilled
+        };
+        if app.play_pending(uri) {
+            theme::circle_spinner(
+                ui,
+                56.0,
+                palette.accent,
+                palette.on_accent,
+                &gettext(locale, "Starting…"),
+            );
+        } else if ui
+            .add_enabled_ui(context_here || can_start, |ui| {
+                theme::circle_button(
+                    ui,
+                    icon,
+                    56.0,
+                    palette.accent,
+                    palette.accent_hover,
+                    palette.on_accent,
+                    &if now_playing_here {
+                        gettext(locale, "Pause")
+                    } else {
+                        gettext(locale, "Play")
+                    },
+                )
+            })
+            .inner
+            .on_disabled_hover_text(gettext(locale, "No playable songs in this view").as_ref())
+            .clicked()
+        {
+            // The context this page belongs to resumes where it was,
+            // paused or playing; only another context starts over.
+            if context_here {
+                app.actions.push(Action::TogglePlay);
+            } else if let Some(uris) = actions.view.clone()
+                && play_view
+            {
+                app.actions.push(Action::PlayFromRow {
+                    context: RowContext::View {
+                        uris: Arc::clone(&uris),
+                        context_uri: uri.clone(),
+                        // Header playback needs no edit rights; row
+                        // menus carry theirs via the table conversion.
+                        editable_playlist: None,
+                    },
+                    uri: String::new(),
+                    index: 0,
+                });
+            } else {
+                app.actions.push(Action::PlayContext {
+                    uri: uri.clone(),
+                    offset_uri: None,
+                    offset_index: None,
+                });
+            }
+        }
+    }
+}
+
+/// The shuffle button beside the play button.
+fn shuffle_button(app: &mut App, ui: &mut egui::Ui, actions: &Actions<'_>) {
+    let palette = app.palette;
+    let locale = app.locale;
+    if actions.play_uri.is_some() {
+        let shuffle = app.playing_context_shuffle();
+        if theme::icon_button(
+            ui,
+            Icon::Shuffle,
+            26.0,
+            if shuffle {
+                palette.accent
+            } else {
+                palette.secondary
+            },
+            // Keep shuffle green under the pointer, or turning it on
+            // looks like nothing happened until the pointer leaves.
+            if shuffle {
+                palette.accent_hover
+            } else {
+                palette.text
+            },
+            &if shuffle {
+                gettext(locale, "Shuffle off")
+            } else {
+                gettext(locale, "Shuffle")
+            },
+        )
+        .clicked()
+        {
+            app.actions.push(Action::SetShuffle(!shuffle));
+        }
+    }
+}
+
+/// Saving the page's item, and saving a radio as a playlist.
+fn saved_buttons(app: &mut App, ui: &mut egui::Ui, actions: &Actions<'_>) {
+    let palette = app.palette;
+    let locale = app.locale;
+    if let Some((uri, saved)) = &actions.saved {
+        // A saved button stays green under the pointer, like shuffle.
+        let (icon, tooltip, color, hover) = if *saved {
+            (
+                actions.saved_icons.1,
+                &actions.saved_tooltips.1,
+                palette.accent,
+                palette.accent_hover,
+            )
+        } else {
+            (
+                actions.saved_icons.0,
+                &actions.saved_tooltips.0,
+                palette.secondary,
+                palette.text,
+            )
+        };
+        if theme::icon_button(ui, icon, 26.0, color, hover, tooltip).clicked() {
+            app.actions.push(Action::ToggleSaved(uri.clone()));
+        }
+    }
+    if let Some(seed) = &actions.save_radio
+        && theme::icon_button(
+            ui,
+            Icon::CirclePlus,
+            26.0,
+            palette.secondary,
+            palette.text,
+            &gettext(locale, "Save as playlist"),
+        )
+        .clicked()
+    {
+        app.actions.push(Action::SaveRadio(seed.clone()));
+    }
+}
+
+/// The page's More menu.
+fn more_button(app: &mut App, ui: &mut egui::Ui, actions: &Actions<'_>) {
+    let palette = app.palette;
+    let locale = app.locale;
+    if let Some(uri) = &actions.play_uri {
+        let more = theme::icon_button(
+            ui,
+            widgets::more_icon(),
+            26.0,
+            palette.secondary,
+            palette.text,
+            &gettext(locale, "More"),
+        );
+        egui::Popup::menu(&more)
+            .frame(widgets::menu_frame(&palette))
+            .phone_sheet(&palette)
+            .show(|ui| {
+                if let Some(seed) = &actions.save_radio {
+                    // As narrow as every other item menu.
+                    ui.set_min_width(200.0);
+                    ui.set_max_width(300.0);
+                    if widgets::menu_item(
+                        ui,
+                        &palette,
+                        Some(Icon::CirclePlus),
+                        &gettext(locale, "Save as playlist"),
+                    ) {
+                        app.actions.push(Action::SaveRadio(seed.clone()));
+                    }
+                } else {
+                    widgets::context_menu_items(
+                        ui,
+                        app,
+                        uri,
+                        actions.name,
+                        actions.owned_playlist.as_ref(),
+                    );
+                }
+                if let Some((page, loading)) = &actions.reload {
+                    widgets::menu_separator(ui, &palette);
+                    refresh_menu_item(app, ui, page, *loading);
+                }
+            });
+    }
 }
 
 /// A page's **Refresh** menu item, which reloads it from Spotify. It reads
@@ -820,7 +892,9 @@ fn table_contents(app: &mut App, ui: &mut egui::Ui, table: Table<'_>) {
     );
     let thin = app.settings.tracklist_compact;
     let show_cover = !thin && table.show_cover;
-    let row_height = if thin {
+    let row_height = if super::phone::enabled() {
+        widgets::PHONE_ROW_HEIGHT
+    } else if thin {
         theme::THIN_ROW_HEIGHT
     } else {
         theme::ROW_HEIGHT
@@ -830,7 +904,9 @@ fn table_contents(app: &mut App, ui: &mut egui::Ui, table: Table<'_>) {
         .pagination
         .filter(|page| page.total > 0 && sort.is_none() && needle.is_empty());
     let rows = finite.map_or(entry.visible.len(), |page| page.total as usize);
+    // Spotify's phone lists have no column headings.
     if rows > 0
+        && !super::phone::enabled()
         && let Some(column) = widgets::table_header(
             ui,
             &palette,

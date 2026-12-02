@@ -524,64 +524,91 @@ fn artist_byline(
 }
 
 fn artist_actions(app: &mut App, ui: &mut egui::Ui, artist: &Artist) {
+    let phone = super::phone::enabled();
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 18.0;
+        if phone {
+            // Spotify's phone layout: following and the menu on the left,
+            // the play button on the right.
+            follow_button(app, ui, artist);
+            artist_more(app, ui, artist);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                artist_play(app, ui, artist);
+            });
+        } else {
+            artist_play(app, ui, artist);
+            follow_button(app, ui, artist);
+            artist_more(app, ui, artist);
+        }
+    });
+    ui.add_space(20.0);
+}
+
+fn artist_play(app: &mut App, ui: &mut egui::Ui, artist: &Artist) {
+    let palette = app.palette;
+    let locale = app.locale;
+    if app.play_pending(&artist.uri) {
+        theme::circle_spinner(
+            ui,
+            56.0,
+            palette.accent,
+            palette.on_accent,
+            &gettext(locale, "Starting…"),
+        );
+    } else if theme::circle_button(
+        ui,
+        Icon::PlayFilled,
+        56.0,
+        palette.accent,
+        palette.accent_hover,
+        palette.on_accent,
+        &gettext(locale, "Play"),
+    )
+    .clicked()
+    {
+        app.actions.push(Action::PlayContext {
+            uri: artist.uri.clone(),
+            offset_uri: None,
+            offset_index: None,
+        });
+    }
+}
+
+fn follow_button(app: &mut App, ui: &mut egui::Ui, artist: &Artist) {
     let palette = app.palette;
     let locale = app.locale;
     let following = app.is_saved(&artist.uri).unwrap_or(false);
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 18.0;
-        if app.play_pending(&artist.uri) {
-            theme::circle_spinner(
-                ui,
-                56.0,
-                palette.accent,
-                palette.on_accent,
-                &gettext(locale, "Starting…"),
-            );
-        } else if theme::circle_button(
-            ui,
-            Icon::PlayFilled,
-            56.0,
-            palette.accent,
-            palette.accent_hover,
-            palette.on_accent,
-            &gettext(locale, "Play"),
-        )
-        .clicked()
-        {
-            app.actions.push(Action::PlayContext {
-                uri: artist.uri.clone(),
-                offset_uri: None,
-                offset_index: None,
-            });
-        }
-        if theme::pill_button(
-            ui,
-            &palette,
-            &if following {
-                pgettext(locale, "artist", "Following")
-            } else {
-                pgettext(locale, "artist", "Follow")
-            },
-            false,
-        )
-        .clicked()
-        {
-            app.actions.push(Action::ToggleSaved(artist.uri.clone()));
-        }
-        let more = theme::icon_button(
-            ui,
-            Icon::Ellipsis,
-            26.0,
-            palette.secondary,
-            palette.text,
-            &gettext(locale, "More"),
-        );
-        egui::Popup::menu(&more)
-            .frame(widgets::menu_frame(&palette))
-            .phone_sheet(&palette)
-            .show(|ui| widgets::context_menu_items(ui, app, &artist.uri, &artist.name, None));
-    });
-    ui.add_space(20.0);
+    if theme::pill_button(
+        ui,
+        &palette,
+        &if following {
+            pgettext(locale, "artist", "Following")
+        } else {
+            pgettext(locale, "artist", "Follow")
+        },
+        false,
+    )
+    .clicked()
+    {
+        app.actions.push(Action::ToggleSaved(artist.uri.clone()));
+    }
+}
+
+fn artist_more(app: &mut App, ui: &mut egui::Ui, artist: &Artist) {
+    let palette = app.palette;
+    let locale = app.locale;
+    let more = theme::icon_button(
+        ui,
+        widgets::more_icon(),
+        26.0,
+        palette.secondary,
+        palette.text,
+        &gettext(locale, "More"),
+    );
+    egui::Popup::menu(&more)
+        .frame(widgets::menu_frame(&palette))
+        .phone_sheet(&palette)
+        .show(|ui| widgets::context_menu_items(ui, app, &artist.uri, &artist.name, None));
 }
 
 #[cfg(test)]

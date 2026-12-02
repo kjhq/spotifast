@@ -455,7 +455,9 @@ fn contents(app: &mut App, ui: &mut egui::Ui, compact: bool) {
         );
         return;
     }
-    let row_height = if compact {
+    let row_height = if super::phone::enabled() {
+        super::widgets::PHONE_ROW_HEIGHT
+    } else if compact {
         theme::COMPACT_ROW_HEIGHT
     } else {
         theme::ROW_HEIGHT
@@ -666,7 +668,11 @@ fn recents_contents(app: &mut App, ui: &mut egui::Ui) {
         ui.add_space(6.0);
     }
 
-    let row_height = theme::COMPACT_ROW_HEIGHT;
+    let row_height = if super::phone::enabled() {
+        super::widgets::PHONE_ROW_HEIGHT
+    } else {
+        theme::COMPACT_ROW_HEIGHT
+    };
     // Build PlayableItems on the fly; virtual_rows needs stable index.
     widgets::virtual_rows(ui, items.len(), row_height, |ui, index| {
         let entry = &items[index];
