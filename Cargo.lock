@@ -6258,6 +6258,7 @@ dependencies = [
  "hyper-util",
  "image",
  "jiff",
+ "jni",
  "keyring-core",
  "libc",
  "librespot-connect",

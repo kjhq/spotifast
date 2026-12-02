@@ -58,6 +58,7 @@ fn run(android: AndroidApp) -> eframe::Result<()> {
     };
     let mut app = app::App::new(&waker, dirs, settings, options);
     app.load_custom_themes(&waker);
+    let keyboard = android.clone();
     let native = eframe::NativeOptions {
         android_app: Some(android),
         renderer: eframe::Renderer::Glow,
@@ -68,7 +69,14 @@ fn run(android: AndroidApp) -> eframe::Result<()> {
         native,
         Box::new(move |cc| {
             app.attach(&cc.egui_ctx);
-            Ok(Box::new(Phone { app }))
+            Ok(Box::new(Phone {
+                app,
+                android: keyboard,
+                typed: None,
+                keyboard_for: None,
+                password: false,
+                reset: None,
+            }))
         }),
     )
 }
@@ -94,9 +102,111 @@ fn log_panics() {
     }));
 }
 
+/// Puts the app behind the home screen, as back does at the first page of a
+/// music player: the activity and the music keep running.
+fn leave_to_background() {
+    use jni::{JavaVM, jni_sig, jni_str};
+    let result = JavaVM::singleton().and_then(|vm| {
+        vm.attach_current_thread(|env| {
+            let activity = env.load_class(jni_str!("dev.kjhq.spotifast.MainActivity"))?;
+            env.call_static_method(
+                &activity,
+                jni_str!("toBackground"),
+                jni_sig!(() -> void),
+                &[],
+            )?;
+            Ok(())
+        })
+    });
+    if let Err(error) = result {
+        log::warn!("unable to leave the screen: {error}");
+    }
+}
+
 /// The eframe adapter: the App's background work, then its frame.
 struct Phone {
     app: app::App,
+    android: AndroidApp,
+    /// The keyboard's text as last read, while a text field has focus.
+    typed: Option<String>,
+    /// The field the keyboard was set up for, and whether it is a password.
+    keyboard_for: Option<(egui::Id, bool)>,
+    /// Whether the focused field, as last drawn, hides what is typed.
+    password: bool,
+    /// The last reset of the keyboard's buffer, until a read shows it has
+    /// landed, so the field before's text never reaches the next.
+    reset: Option<crate::android_ime::PendingReset>,
+}
+
+impl Phone {
+    /// Turns what the on-screen keyboard typed since the last frame into
+    /// key and text events (see `android_ime`).
+    fn read_keyboard(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        use winit::platform::android::activity::input::{
+            ImeOptions, InputType, TextInputAction, TextInputState,
+        };
+        if !ctx.text_edit_focused() {
+            self.typed = None;
+            self.keyboard_for = None;
+            return;
+        }
+        let field = ctx
+            .memory(|memory| memory.focused())
+            .map(|id| (id, self.password));
+        if self.typed.is_none() || self.keyboard_for != field {
+            // A field just took focus, or focus moved to another: start the
+            // keyboard on an empty buffer. The return key types a newline,
+            // which becomes Enter. A password gets no suggestions and is
+            // not learned.
+            let (kind, options) = if self.password {
+                (
+                    InputType::TYPE_CLASS_TEXT | InputType::TYPE_TEXT_VARIATION_PASSWORD,
+                    ImeOptions::IME_FLAG_NO_FULLSCREEN
+                        | ImeOptions::IME_FLAG_NO_PERSONALIZED_LEARNING,
+                )
+            } else {
+                (
+                    InputType::TYPE_CLASS_TEXT | InputType::TYPE_TEXT_FLAG_AUTO_CORRECT,
+                    ImeOptions::IME_FLAG_NO_FULLSCREEN,
+                )
+            };
+            self.android.set_ime_editor_info(
+                kind | InputType::TYPE_TEXT_FLAG_MULTI_LINE,
+                TextInputAction::None,
+                options,
+            );
+            self.android.set_text_input_state(TextInputState::default());
+            self.reset = Some(crate::android_ime::PendingReset::new(
+                std::time::Instant::now(),
+            ));
+            self.typed = Some(String::new());
+            self.keyboard_for = field;
+            ctx.request_repaint();
+            return;
+        }
+        let Some(typed) = &mut self.typed else {
+            return;
+        };
+        let text = self.android.text_input_state().text;
+        if let Some(reset) = &mut self.reset {
+            if !reset.landed(&text) {
+                if reset.resend(std::time::Instant::now()) {
+                    self.android.set_text_input_state(TextInputState::default());
+                }
+                ctx.request_repaint_after(std::time::Duration::from_millis(50));
+                return;
+            }
+            self.reset = None;
+        }
+        if text != *typed {
+            raw_input
+                .events
+                .extend(crate::android_ime::events(typed, &text));
+            *typed = text;
+        }
+        // The keyboard's changes wake nothing, so look again shortly.
+        ctx.request_repaint_after(std::time::Duration::from_millis(50));
+    }
 }
 
 impl eframe::App for Phone {
@@ -104,11 +214,28 @@ impl eframe::App for Phone {
         false
     }
 
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        self.read_keyboard(ctx, raw_input);
+    }
+
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // Android's back button or gesture arrives as the browser's Back key.
+        let back =
+            ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::BrowserBack));
+        if back && !self.app.back_pressed() {
+            leave_to_background();
+        }
         self.app.background_frame(ctx);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.app.frame_ui(ui);
+        // Read after the fields are drawn: the next frame sets the keyboard
+        // up for the field that has focus.
+        self.password = ui.ctx().output(|output| {
+            output
+                .ime
+                .is_some_and(|ime| ime.purpose == egui::IMEPurpose::Password)
+        });
     }
 }

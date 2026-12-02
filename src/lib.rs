@@ -3,6 +3,10 @@
 pub mod account_cache;
 #[cfg(target_os = "android")]
 mod android;
+#[cfg(any(target_os = "android", test))]
+mod android_ime;
+#[cfg(any(target_os = "android", test))]
+mod android_media;
 pub mod api;
 pub mod app;
 #[cfg(target_os = "linux")]

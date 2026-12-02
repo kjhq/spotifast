@@ -2,6 +2,9 @@ package dev.kjhq.spotifast;
 
 import android.content.Intent;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.Process;
 import android.view.View;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
@@ -14,12 +17,44 @@ public class MainActivity extends GameActivity {
         System.loadLibrary("spotifast");
     }
 
+    private static final Handler MAIN = new Handler(Looper.getMainLooper());
+    /** The activity on screen, touched on the main thread only. */
+    private static MainActivity current;
+    /**
+     * The activity whose native app runs in this process. GameActivity ends a
+     * native app by waiting for android_main to return, which winit's event
+     * loop never does, and winit cannot start a second event loop in the same
+     * process. So the native app lives exactly as long as the process: a
+     * second activity starts a fresh process, and the last one ends it.
+     */
+    private static MainActivity nativeOwner;
+
+    /**
+     * Back at the first page: leave the screen like a music player does,
+     * without finishing the activity, so the music and the app's state stay.
+     */
+    public static void toBackground() {
+        MAIN.post(() -> {
+            if (current != null) {
+                current.moveTaskToBack(true);
+            }
+        });
+    }
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        if (nativeOwner != null) {
+            // Android made a second activity while the first's native app
+            // still runs (a relaunch after an update, a recreation):
+            // GameActivity would hang here waiting for that app to end.
+            restartProcess();
+        }
         // Started while the activity is in front, as Android requires, so the
         // process keeps running once the activity leaves the screen.
         startForegroundService(new Intent(this, PlaybackService.class));
         super.onCreate(savedInstanceState);
+        nativeOwner = this;
+        current = this;
         // Android 15+ draws apps under the status and navigation bars, and
         // egui has no safe-area margins there, so the surface is padded
         // clear of the bars and the on-screen keyboard instead.
@@ -32,5 +67,38 @@ public class MainActivity extends GameActivity {
             view.setPadding(bars.left, bars.top, bars.right, bars.bottom);
             return insets;
         });
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (current == this) {
+            current = null;
+        }
+        if (nativeOwner == this) {
+            // Ended before GameActivity waits on the native app (see
+            // nativeOwner): started over when Android recreates the activity,
+            // otherwise closed, as when it is swiped away from recent apps.
+            if (isChangingConfigurations()) {
+                restartProcess();
+            }
+            endProcess();
+        }
+        super.onDestroy();
+    }
+
+    /** Opens Spotifast again in a fresh process; does not return. */
+    private void restartProcess() {
+        startActivity(new Intent(this, RestartActivity.class)
+                .putExtra(RestartActivity.EXTRA_PID, Process.myPid())
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        endProcess();
+    }
+
+    /** Stops playback and the process at once; does not return. */
+    private void endProcess() {
+        // Stopped first, so Android does not count it as a crash to restart.
+        stopService(new Intent(this, PlaybackService.class));
+        Process.killProcess(Process.myPid());
+        Runtime.getRuntime().exit(0);
     }
 }
