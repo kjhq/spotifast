@@ -67,9 +67,9 @@ class Crawl:
             raise RuntimeError(f"agent-device {' '.join(args)}: {run.stderr or run.stdout}")
         return run.stdout
 
-    def adb(self, *args: str) -> str:
+    def adb(self, *args: str, timeout: float = 60) -> str:
         return subprocess.run(
-            ["adb", "-s", self.serial, *args], capture_output=True, text=True, timeout=60
+            ["adb", "-s", self.serial, *args], capture_output=True, text=True, timeout=timeout
         ).stdout
 
     def shot(self, name: str) -> Image.Image:
@@ -237,6 +237,8 @@ class Crawl:
                 "--pct-nav", "0", "--pct-majornav", "5", "--pct-trackball", "0",
                 "--pct-touch", "50", "--pct-motion", "35",
                 "--throttle", "60", "-s", str(seed), "-v", str(events),
+                # 60 ms between events, and a slow frame can double that.
+                timeout=120 + events * 0.06 * 4,
             )
         finally:
             self.adb("shell", "cmd", "statusbar", "send-disable-flag", "none")

@@ -573,6 +573,71 @@ pub(crate) fn top_bar(app: &mut App, ui: &mut egui::Ui) {
     }
 }
 
+/// The back button over a page whose photo runs to the top of the screen.
+/// Once the photo has scrolled away the bar fills with the page's colour
+/// and shows its title, as Spotify's artist pages do.
+pub(crate) fn floating_top_bar(
+    app: &mut App,
+    ui: &mut egui::Ui,
+    page: Rect,
+    scrolled: f32,
+    title: Option<&str>,
+    tint: Option<Color32>,
+) {
+    let palette = app.palette;
+    let bar = Rect::from_min_size(page.min, vec2(page.width(), TOP_BAR_HEIGHT));
+    // The photo is three quarters as tall as it is wide.
+    let photo = page.width() * 0.75;
+    let solid = ((scrolled - (photo - 2.0 * TOP_BAR_HEIGHT)) / TOP_BAR_HEIGHT).clamp(0.0, 1.0);
+    if solid > 0.0 {
+        let fill = tint.map_or(palette.window, |tint| {
+            palette.window.lerp_to_gamma(tint, 0.55)
+        });
+        ui.painter()
+            .rect_filled(bar, 0.0, fill.gamma_multiply(solid));
+        if let Some(title) = title {
+            let font = theme::bold(16.0);
+            let room = bar.width() - 2.0 * (PAGE_PADDING + 40.0);
+            let galley = ui.painter().layout(
+                title.to_owned(),
+                font,
+                palette.text.gamma_multiply(solid),
+                room,
+            );
+            ui.painter()
+                .galley(bar.center() - galley.size() / 2.0, galley, palette.text);
+        }
+    }
+    // A dark disc keeps the arrow readable on a pale photo.
+    let button = Rect::from_center_size(
+        pos2(bar.left() + PAGE_PADDING + 10.0, bar.center().y),
+        vec2(36.0, 36.0),
+    );
+    if solid < 1.0 {
+        ui.painter().circle_filled(
+            button.center(),
+            16.0,
+            Color32::from_black_alpha((110.0 * (1.0 - solid)) as u8),
+        );
+    }
+    if button_in(
+        ui,
+        button,
+        Icon::ChevronLeft,
+        24.0,
+        Color32::WHITE,
+        &gettext(app.locale, "Back"),
+    )
+    .clicked()
+    {
+        app.actions.push(if app.can_go_back() {
+            Action::Back
+        } else {
+            Action::Open(Page::Home)
+        });
+    }
+}
+
 /// Home's top: the account, then chips that pick which shelves show.
 /// Music hides podcasts, as people have long asked of Spotify.
 fn home_header(app: &mut App, ui: &mut egui::Ui) {
@@ -1761,6 +1826,49 @@ mod tests {
                 .unwrap_or_else(|| panic!("no rank {rank}: {shown:?}"));
             assert!(at.x < 30.0 && at.y > popular.y, "rank {rank} at {at:?}");
         }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// An artist's photo runs up behind the back button, which still takes
+    /// a tap; scrolled past the photo, the bar shows the artist's name.
+    #[cfg(feature = "demo")]
+    #[test]
+    fn the_artist_photo_runs_behind_the_back_button() {
+        let (mut app, ctx, root) = demo_phone("phone-artist-bar");
+        app.open(Page::Home);
+        app.open(Page::Artist("art0".into()));
+        for action in std::mem::take(&mut app.actions) {
+            app.apply(action, &ctx);
+        }
+        for _ in 0..3 {
+            frame(&mut app, &ctx, Vec::new());
+        }
+        let shown = text_positions(&frame(&mut app, &ctx, Vec::new()));
+        let name = shown["Bonobo"];
+        // Without a bar above it the photo, and the name at its foot, sit
+        // a bar's height higher than on other pages.
+        assert!(name.y < 300.0, "the photo starts under a bar: {name:?}");
+        swipe(&mut app, &ctx, egui::pos2(200.0, 600.0), 500.0);
+        for _ in 0..30 {
+            frame(&mut app, &ctx, Vec::new());
+        }
+        // Centred in the bar, unlike the song rows' artist names under it.
+        let output = frame(&mut app, &ctx, Vec::new());
+        let titled = output.shapes.iter().any(|clipped| match &clipped.shape {
+            egui::Shape::Text(text) => {
+                text.galley.text() == "Bonobo" && text.pos.y < TOP_BAR_HEIGHT && text.pos.x > 150.0
+            }
+            _ => false,
+        });
+        assert!(titled, "no name in the bar after scrolling");
+        tap(&mut app, &ctx, egui::pos2(26.0, 24.0));
+        assert!(
+            app.actions
+                .iter()
+                .any(|action| matches!(action, Action::Back)),
+            "the back button took no tap: {:?}",
+            app.actions
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 

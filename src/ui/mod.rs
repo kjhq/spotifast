@@ -359,8 +359,21 @@ pub(crate) fn page_panel(app: &mut App, ui: &mut egui::Ui, phone: bool) {
             // colour, which shows as a pale band over a cover's tint; the
             // page casts a shadow under the header instead.
             ui.spacing_mut().scroll.fade.strength = 0.0;
+            // An artist's photo runs up behind the back button, as in
+            // Spotify's phone app; the bar is drawn over the page below.
+            let floating_bar = phone && matches!(page, Page::Artist(_));
+            let bar_title = match &page {
+                Page::Artist(id) if floating_bar => app
+                    .artist_pages
+                    .get(id)
+                    .and_then(|page| page.artist.get())
+                    .map(|artist| artist.name.clone()),
+                _ => None,
+            };
             if phone {
-                phone::top_bar(app, ui);
+                if !floating_bar {
+                    phone::top_bar(app, ui);
+                }
             } else {
                 topbar::show(app, ui);
             }
@@ -454,7 +467,18 @@ pub(crate) fn page_panel(app: &mut App, ui: &mut egui::Ui, phone: bool) {
             app.page_scroll = Some((page_key, scroll.state.offset.y));
             ui.ctx()
                 .data_mut(|data| data.insert_temp(scrolled_id, scroll.state.offset.y));
-            header_shadow(ui, scroll.inner_rect, scroll.state.offset.y, palette.dark);
+            if floating_bar {
+                phone::floating_top_bar(
+                    app,
+                    ui,
+                    scroll.inner_rect,
+                    scroll.state.offset.y,
+                    bar_title.as_deref(),
+                    tint,
+                );
+            } else {
+                header_shadow(ui, scroll.inner_rect, scroll.state.offset.y, palette.dark);
+            }
         });
 }
 
