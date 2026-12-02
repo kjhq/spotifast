@@ -12,35 +12,35 @@
 use egui::{Event, Key, Modifiers};
 use std::time::{Duration, Instant};
 
-/// The keyboard's text from before a reset to an empty buffer, which Android
-/// applies later on its own thread: reads still showing it, or the keyboard
-/// typing on from it, come from the field before.
-pub(crate) struct Stale {
-    text: String,
+/// A reset of the keyboard's buffer to empty, which Android applies later on
+/// its own thread. Until a read shows the empty buffer, whatever the keyboard
+/// shows (the old text, typed on, deleted or corrected) is the field before's.
+pub(crate) struct PendingReset {
     since: Instant,
 }
 
-/// The longest a reset is waited for: should a read showing it be missed,
-/// typing in the new field that starts like the old text is not held back.
+/// How long a reset is waited for before it is sent again, should a read
+/// showing it be missed.
 const RESET_WAIT: Duration = Duration::from_millis(500);
 
-impl Stale {
-    pub(crate) fn new(text: String, now: Instant) -> Option<Self> {
-        (!text.is_empty()).then_some(Self { text, since: now })
+impl PendingReset {
+    pub(crate) fn new(now: Instant) -> Self {
+        Self { since: now }
     }
 
-    /// Whether `text`, read at `now`, still comes from before the reset.
-    /// Text the keyboard went on typing from the old text is followed, so
-    /// what comes next is measured from it.
-    pub(crate) fn holds(&mut self, text: &str, now: Instant) -> bool {
-        if text.is_empty() || now.duration_since(self.since) >= RESET_WAIT {
-            return false;
+    /// Whether the reset has landed, as a read of `text` shows.
+    pub(crate) fn landed(&self, text: &str) -> bool {
+        text.is_empty()
+    }
+
+    /// Whether to send the reset again at `now`: it has not been seen to
+    /// land for a while. Restarts the wait when it says so.
+    pub(crate) fn resend(&mut self, now: Instant) -> bool {
+        let due = now.duration_since(self.since) >= RESET_WAIT;
+        if due {
+            self.since = now;
         }
-        if text.starts_with(&self.text) {
-            self.text = text.to_string();
-            return true;
-        }
-        false
+        due
     }
 }
 
@@ -84,25 +84,6 @@ fn press(events: &mut Vec<Event>, key: Key) {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn the_old_fields_text_is_held_back_until_the_reset_lands() {
-        let start = Instant::now();
-        let at = |ms| start + Duration::from_millis(ms);
-        let mut stale = Stale::new("abc".into(), start).unwrap();
-        // Not reset yet, and the keyboard typed on into the old text.
-        assert!(stale.holds("abc", at(10)));
-        assert!(stale.holds("abcd", at(20)));
-        assert!(stale.holds("abcd", at(30)));
-        // The reset landed: empty, or the new field's own typing.
-        assert!(!stale.holds("", at(40)));
-        let mut stale = Stale::new("abc".into(), start).unwrap();
-        assert!(!stale.holds("x", at(40)));
-        // A reset never seen stops holding typing back after a while.
-        let mut stale = Stale::new("abc".into(), start).unwrap();
-        assert!(!stale.holds("abcx", at(600)));
-        assert!(Stale::new(String::new(), start).is_none());
-    }
-
     use super::*;
 
     fn keys(events: &[Event]) -> Vec<String> {
@@ -116,6 +97,22 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn the_old_fields_text_is_held_back_until_the_reset_lands() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut reset = PendingReset::new(start);
+        // Before it lands the keyboard may type on, delete or correct.
+        for text in ["abc", "abcd", "ab", "abX"] {
+            assert!(!reset.landed(text));
+        }
+        assert!(!reset.resend(at(100)));
+        // Not seen for a while: sent again, and waited for afresh.
+        assert!(reset.resend(at(600)));
+        assert!(!reset.resend(at(700)));
+        assert!(reset.landed(""));
     }
 
     #[test]
