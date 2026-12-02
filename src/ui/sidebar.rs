@@ -347,7 +347,20 @@ pub(crate) fn selected_sort(app: &App, shelf: Filter) -> LibrarySort {
 }
 
 /// Offer only the sort modes supported by this shelf and queue the selected change.
-fn sort_menu(app: &mut App, ui: &mut egui::Ui, shelf: Filter, selected: LibrarySort) {
+/// Switches Your Library between rows and a grid of covers.
+fn grid_button(app: &mut App, ui: &mut egui::Ui, size: f32, colour: egui::Color32) {
+    let grid = app.settings.sidebar_grid;
+    let (icon, label) = if grid {
+        (Icon::LayoutList, gettext(app.locale, "Show as list"))
+    } else {
+        (Icon::LayoutGrid, gettext(app.locale, "Show as grid"))
+    };
+    if theme::icon_button(ui, icon, size, colour, app.palette.text, &label).clicked() {
+        app.actions.push(Action::SetLibraryGrid(!grid));
+    }
+}
+
+fn sort_menu(app: &mut App, ui: &mut egui::Ui, shelf: Filter, selected: LibrarySort, phone: bool) {
     let locale = app.locale;
     let labels = [
         (LibrarySort::Library, gettext(locale, "Library order")),
@@ -371,16 +384,28 @@ fn sort_menu(app: &mut App, ui: &mut egui::Ui, shelf: Filter, selected: LibraryS
         .find(|(sort, _)| *sort == selected)
         .expect("sort label")
         .1;
-    let response = ui.add(
-        egui::Button::image_and_text(
-            Icon::ChevronDown.image(app.palette.text, 15.0),
-            egui::RichText::new(label.as_ref()).font(theme::medium(13.0)),
+    // The phone's is Spotify's: arrows and the order's name, bare.
+    let response = if phone {
+        ui.add(
+            egui::Button::image_and_text(
+                Icon::ArrowDownUp.image(app.palette.text, 16.0),
+                egui::RichText::new(label.as_ref()).font(theme::semibold(13.0)),
+            )
+            .frame(false)
+            .min_size(vec2(0.0, 32.0)),
         )
-        .wrap()
-        .fill(app.palette.surface)
-        .corner_radius(12)
-        .min_size(vec2(0.0, 28.0)),
-    );
+    } else {
+        ui.add(
+            egui::Button::image_and_text(
+                Icon::ChevronDown.image(app.palette.text, 15.0),
+                egui::RichText::new(label.as_ref()).font(theme::medium(13.0)),
+            )
+            .wrap()
+            .fill(app.palette.surface)
+            .corner_radius(12)
+            .min_size(vec2(0.0, 28.0)),
+        )
+    };
     egui::Popup::menu(&response)
         .frame(super::widgets::menu_frame(&app.palette))
         .show(|ui| {
@@ -962,7 +987,11 @@ struct EntryArt {
 impl EntryArt {
     fn of(app: &App) -> Self {
         Self {
-            row: app.art_px(ROW_ART),
+            row: app.art_px(if super::phone::enabled() {
+                PHONE_ROW_ART
+            } else {
+                ROW_ART
+            }),
             grid: app.art_px(super::widgets::CARD_ART),
         }
     }
@@ -1043,7 +1072,12 @@ fn contents(app: &mut App, ui: &mut egui::Ui, grid_art: Option<Rect>, phone: boo
     let page = app.page().clone();
     let locale = app.locale;
     // Finger-sized on the phone.
-    let header_icon = if phone { 21.0 } else { 16.0 };
+    let header_icon = if phone { 26.0 } else { 16.0 };
+    let header_colour = if phone {
+        palette.text
+    } else {
+        palette.secondary
+    };
     ui.add_space(4.0);
     if !phone {
         if nav_row(
@@ -1104,7 +1138,7 @@ fn contents(app: &mut App, ui: &mut egui::Ui, grid_art: Option<Rect>, phone: boo
                     ui,
                     Icon::PanelLeft,
                     header_icon,
-                    palette.secondary,
+                    header_colour,
                     palette.text,
                     super::keys::platform_shortcut(
                         &gettext(locale, "Hide sidebar (Ctrl+B)"),
@@ -1115,30 +1149,16 @@ fn contents(app: &mut App, ui: &mut egui::Ui, grid_art: Option<Rect>, phone: boo
             {
                 app.actions.push(Action::ToggleSidebar);
             }
-            let grid = app.settings.sidebar_grid;
-            let (icon, label) = if grid {
-                (Icon::LayoutList, gettext(locale, "Show as list"))
-            } else {
-                (Icon::LayoutGrid, gettext(locale, "Show as grid"))
-            };
-            if theme::icon_button(
-                ui,
-                icon,
-                header_icon,
-                palette.secondary,
-                palette.text,
-                &label,
-            )
-            .clicked()
-            {
-                app.actions.push(Action::SetLibraryGrid(!grid));
+            // The phone keeps this beside the sort, as Spotify does.
+            if !phone {
+                grid_button(app, ui, header_icon, header_colour);
             }
             // One item never deserved a menu: the plus creates directly.
             if theme::icon_button(
                 ui,
                 Icon::Plus,
                 header_icon,
-                palette.secondary,
+                header_colour,
                 palette.text,
                 &gettext(locale, "Create a playlist"),
             )
@@ -1154,7 +1174,7 @@ fn contents(app: &mut App, ui: &mut egui::Ui, grid_art: Option<Rect>, phone: boo
                 ui,
                 Icon::Search,
                 header_icon,
-                palette.secondary,
+                header_colour,
                 palette.text,
                 &gettext(locale, "Search Your Library"),
             )
@@ -1179,7 +1199,7 @@ fn contents(app: &mut App, ui: &mut egui::Ui, grid_art: Option<Rect>, phone: boo
                 };
                 let room = ui.available_width() - 6.0;
                 let sizes: &[f32] = if phone {
-                    &[21.0, 18.0, 15.0]
+                    &[24.0, 21.0, 18.0]
                 } else {
                     &[15.0, 14.0, 13.0]
                 };
@@ -1198,24 +1218,55 @@ fn contents(app: &mut App, ui: &mut egui::Ui, grid_art: Option<Rect>, phone: boo
     });
     ui.add_space(6.0);
 
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+    if phone {
+        ui.add_space(6.0);
+    }
+    let chips = |ui: &mut egui::Ui| {
+        ui.spacing_mut().item_spacing = vec2(if phone { 8.0 } else { 6.0 }, 6.0);
         for (value, label) in [
             (Filter::Playlists, gettext(locale, "Playlists")),
             (Filter::Albums, gettext(locale, "Albums")),
             (Filter::Artists, gettext(locale, "Artists")),
             (Filter::Podcasts, gettext(locale, "Podcasts")),
         ] {
-            if theme::soft_button(ui, &palette, None, &label, filter == value).clicked() {
+            let on = filter == value;
+            let response = if phone {
+                super::phone::chip(ui, &palette, &label, on)
+            } else {
+                theme::soft_button(ui, &palette, None, &label, on)
+            };
+            if response.clicked() {
                 filter = value;
             }
         }
-    });
+        if phone && filter == Filter::Playlists {
+            // Translators: Library filter for playlists created by the signed-in user.
+            let label = gettext(locale, "By You");
+            let by_you = app.settings.library_by_you;
+            if super::phone::chip(ui, &palette, &label, by_you).clicked() {
+                app.actions.push(Action::SetLibraryByYou(!by_you));
+            }
+        }
+    };
+    // The phone's chips scroll in one row, as Spotify's do.
+    if phone {
+        egui::ScrollArea::horizontal()
+            .id_salt("library-chips")
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+            .show(ui, |ui| ui.horizontal(chips));
+    } else {
+        ui.horizontal_wrapped(chips);
+    }
     let sort = selected_sort(app, filter);
-    ui.add_space(4.0);
+    ui.add_space(if phone { 12.0 } else { 4.0 });
     ui.horizontal_wrapped(|ui| {
-        sort_menu(app, ui, filter, sort);
-        if filter == Filter::Playlists {
+        sort_menu(app, ui, filter, sort, phone);
+        if phone {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.add_space(4.0);
+                grid_button(app, ui, 20.0, palette.text);
+            });
+        } else if filter == Filter::Playlists {
             // Translators: Library filter for playlists created by the signed-in user.
             let label = gettext(locale, "By You");
             let by_you = app.settings.library_by_you;
@@ -1469,11 +1520,15 @@ fn contents(app: &mut App, ui: &mut egui::Ui, grid_art: Option<Rect>, phone: boo
             }
 
             let compact = app.settings.sidebar_compact;
+            // The phone's rows are Spotify's: larger covers and names.
             let row_height = if compact {
                 COMPACT_ROW_HEIGHT
+            } else if phone {
+                PHONE_ROW_HEIGHT
             } else {
                 DEFAULT_ROW_HEIGHT
             };
+            let row_art = if phone { PHONE_ROW_ART } else { ROW_ART };
             // Calculate drop positions from fixed row height because rows shift
             // before drawing.
             let list_top = ui.cursor().top();
@@ -1649,22 +1704,24 @@ fn contents(app: &mut App, ui: &mut egui::Ui, grid_art: Option<Rect>, phone: boo
                             name_color,
                         );
                     } else {
+                        let item_pad = if phone { 0.0 } else { LIBRARY_ITEM_PADDING };
                         let cover_rect = Rect::from_center_size(
                             pos2(
-                                rect.left() + LIBRARY_ITEM_PADDING + indent + 22.0,
+                                rect.left() + item_pad + indent + row_art / 2.0,
                                 rect.center().y,
                             ),
-                            Vec2::splat(ROW_ART),
+                            Vec2::splat(row_art),
                         );
+                        let corner = if phone { 4.0 } else { 6.0 };
                         if entry.liked {
-                            liked_cover(ui, cover_rect, 6.0);
+                            liked_cover(ui, cover_rect, corner);
                         } else {
                             super::widgets::paint_cover(
                                 ui,
                                 &palette,
                                 entry.image.as_deref(),
                                 cover_rect,
-                                if entry.round { 22.0 } else { 6.0 },
+                                if entry.round { row_art / 2.0 } else { corner },
                                 if entry.round { Icon::User } else { Icon::Music },
                                 Some(app.backend.art()),
                             );
@@ -1684,18 +1741,22 @@ fn contents(app: &mut App, ui: &mut egui::Ui, grid_art: Option<Rect>, phone: boo
                             &painter,
                             text_left,
                             text_right,
-                            rect.center().y - 9.0,
+                            rect.center().y - if phone { 11.0 } else { 9.0 },
                             &entry.name,
-                            theme::medium(14.0),
+                            if phone {
+                                theme::regular(16.0)
+                            } else {
+                                theme::medium(14.0)
+                            },
                             name_color,
                         );
                         crate::bidi::paint_line(
                             &painter,
                             text_left,
                             text_right,
-                            rect.center().y + 10.0,
+                            rect.center().y + if phone { 12.0 } else { 10.0 },
                             &entry.subtitle,
-                            theme::regular(12.5),
+                            theme::regular(if phone { 13.5 } else { 12.5 }),
                             palette.secondary,
                         );
                         // Hovering the art offers to play right from here.
@@ -1773,6 +1834,9 @@ const EXPANDED_ART_GAP: f32 = 10.0;
 const LIBRARY_ITEM_PADDING: f32 = 8.0;
 /// The cover of a list row.
 const ROW_ART: f32 = 44.0;
+/// The phone's library rows and covers, as Spotify's app sizes them.
+const PHONE_ROW_HEIGHT: f32 = 80.0;
+const PHONE_ROW_ART: f32 = 64.0;
 const GRID_MIN_CARD_WIDTH: f32 = 108.0;
 const GRID_MAX_COLUMNS: usize = 4;
 const GRID_TEXT_HEIGHT: f32 = 44.0;

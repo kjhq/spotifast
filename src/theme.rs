@@ -465,6 +465,7 @@ fastframe_icons::icons! {
     pub enum Icon {
         prefix: "spotifast-icon-",
         directory: "../assets/icons/",
+        ArrowDownUp => "arrow-down-up",
         ArrowLeft => lucide "arrow-left",
         ArrowRight => "arrow-right",
         AudioLines => "audio-lines",
@@ -488,6 +489,7 @@ fastframe_icons::icons! {
         Copy => lucide "copy",
         Disc => "disc-3",
         Ellipsis => lucide "ellipsis",
+        EllipsisVertical => "ellipsis-vertical",
         Expand => "expand",
         Eye => "eye",
         EyeOff => "eye-off",

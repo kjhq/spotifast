@@ -3437,9 +3437,15 @@ pub fn thin_slider(
             bar.min,
             pos2(bar.left() + bar.width() * shown.clamp(0.0, 1.0), bar.max.y),
         );
-        let fill = if active { palette.accent } else { palette.text };
+        // The phone's is Spotify's: white, its knob always showing.
+        let phone = super::phone::enabled();
+        let fill = if active && !phone {
+            palette.accent
+        } else {
+            palette.text
+        };
         ui.painter().rect_filled(filled, 2.0, fill);
-        if active {
+        if active || phone {
             ui.painter()
                 .circle_filled(pos2(filled.right(), bar.center().y), 6.0, palette.text);
         }
@@ -3458,8 +3464,15 @@ pub fn chips<T: PartialEq + Copy>(
     let id = ui.next_auto_id();
     chip_row(ui, id, palette.window, |ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
+        // The phone's chips are Spotify's, green while chosen.
+        let phone = super::phone::enabled();
         for (value, label) in options {
-            let chip = theme::soft_button(ui, palette, None, label, *value == current);
+            let on = *value == current;
+            let chip = if phone {
+                super::phone::chip(ui, palette, label, on)
+            } else {
+                theme::soft_button(ui, palette, None, label, on)
+            };
             if chip.clicked() {
                 chip.scroll_to_me(None);
                 selected = Some(*value);
@@ -3613,7 +3626,25 @@ pub fn search_field(
     hint: &str,
     width: f32,
 ) -> egui::Response {
-    let height = 34.0;
+    search_field_sized(ui, palette, locale, id, text, hint, width, 34.0, 17.0)
+}
+
+/// [`search_field`] at a given height and corner radius; the phone's
+/// Search tab draws Spotify's taller, squarer box.
+#[allow(clippy::too_many_arguments)]
+pub fn search_field_sized(
+    ui: &mut Ui,
+    palette: &Palette,
+    locale: Locale,
+    id: egui::Id,
+    text: &mut String,
+    hint: &str,
+    width: f32,
+    height: f32,
+    radius: f32,
+) -> egui::Response {
+    let font_size = if height > 40.0 { 15.5 } else { 14.0 };
+    let icon_size = if height > 40.0 { 22.0 } else { 16.0 };
     let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
     let has_focus = ui.memory(|memory| memory.has_focus(id));
     let fill = if has_focus {
@@ -3621,22 +3652,25 @@ pub fn search_field(
     } else {
         palette.surface
     };
-    ui.painter().rect_filled(rect, height / 2.0, fill);
+    ui.painter().rect_filled(rect, radius, fill);
     if has_focus {
         ui.painter().rect_stroke(
             rect,
-            height / 2.0,
+            radius,
             Stroke::new(1.5, palette.text.gamma_multiply(0.6)),
             egui::StrokeKind::Inside,
         );
     }
-    let icon_rect =
-        Rect::from_center_size(pos2(rect.left() + 18.0, rect.center().y), Vec2::splat(16.0));
+    let icon_left = (height - icon_size) / 2.0 + 1.0;
+    let icon_rect = Rect::from_min_size(
+        pos2(rect.left() + icon_left, rect.center().y - icon_size / 2.0),
+        Vec2::splat(icon_size),
+    );
     Icon::Search
-        .image(palette.secondary, 16.0)
+        .image(palette.secondary, icon_size)
         .paint_at(ui, icon_rect);
     let field_rect = Rect::from_min_max(
-        pos2(rect.left() + 34.0, rect.top() + 1.0),
+        pos2(icon_rect.right() + 10.0, rect.top() + 1.0),
         pos2(rect.right() - 30.0, rect.bottom() - 1.0),
     );
     let mut child = ui.new_child(
@@ -3652,7 +3686,7 @@ pub fn search_field(
             .painter()
             .layout_job(egui::text::LayoutJob::simple_singleline(
                 buffer.as_str().to_owned(),
-                theme::regular(14.0),
+                theme::regular(font_size),
                 text_color,
             ));
         crate::bidi::reorder(&mut galley);
@@ -3664,7 +3698,7 @@ pub fn search_field(
         egui::TextEdit::singleline(text)
             .id(id)
             .hint_text(egui::RichText::new(hint).color(palette.dim))
-            .font(theme::regular(14.0))
+            .font(theme::regular(font_size))
             .text_color(palette.text)
             .frame(egui::Frame::NONE)
             .desired_width(field_rect.width())

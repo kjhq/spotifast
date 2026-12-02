@@ -525,15 +525,38 @@ pub(crate) fn search_box(app: &mut App, ui: &mut egui::Ui, width: f32) {
     let selected = egui::TextEdit::load_state(ui.ctx(), id)
         .and_then(|state| state.cursor.char_range())
         .is_some_and(|range| !range.is_empty());
-    let response = super::widgets::search_field(
-        ui,
-        &palette,
-        app.locale,
-        id,
-        &mut app.search.query,
-        &gettext(locale, "What do you want to play?"),
-        search_width,
-    );
+    // The phone's is Spotify's white box with dark text.
+    let response = if super::phone::enabled() {
+        let white = crate::theme::Palette {
+            surface: egui::Color32::WHITE,
+            surface_hover: egui::Color32::WHITE,
+            text: egui::Color32::from_rgb(0x12, 0x12, 0x12),
+            secondary: egui::Color32::from_rgb(0x12, 0x12, 0x12),
+            dim: egui::Color32::from_rgb(0x53, 0x53, 0x53),
+            ..palette
+        };
+        super::widgets::search_field_sized(
+            ui,
+            &white,
+            app.locale,
+            id,
+            &mut app.search.query,
+            &gettext(locale, "What do you want to play?"),
+            search_width,
+            48.0,
+            6.0,
+        )
+    } else {
+        super::widgets::search_field(
+            ui,
+            &palette,
+            app.locale,
+            id,
+            &mut app.search.query,
+            &gettext(locale, "What do you want to play?"),
+            search_width,
+        )
+    };
     // Clear empties the field and hands it focus in the same frame.
     // Neither should leave the page: only typing a query does.
     let cleared = app.search.query.is_empty() && !before.is_empty();
@@ -589,15 +612,20 @@ pub(crate) fn account_button(app: &mut App, ui: &mut egui::Ui) {
         } else {
             palette.surface
         };
-        ui.painter().circle_filled(rect.center(), 18.0, fill);
-        let inner = egui::Rect::from_center_size(rect.center(), Vec2::splat(28.0));
+        // The phone's is Spotify's: the picture alone, a little larger.
+        let phone = super::phone::enabled();
+        if !phone {
+            ui.painter().circle_filled(rect.center(), 18.0, fill);
+        }
+        let side = if phone { 32.0 } else { 28.0 };
+        let inner = egui::Rect::from_center_size(rect.center(), Vec2::splat(side));
         match avatar.as_deref() {
             Some(url) => super::widgets::paint_cover(
                 ui,
                 &palette,
                 Some(url),
                 inner,
-                14.0,
+                side / 2.0,
                 Icon::User,
                 Some(app.backend.art()),
             ),
@@ -609,7 +637,7 @@ pub(crate) fn account_button(app: &mut App, ui: &mut egui::Ui) {
                     .to_uppercase()
                     .to_string();
                 ui.painter()
-                    .circle_filled(inner.center(), 14.0, palette.accent);
+                    .circle_filled(inner.center(), side / 2.0, palette.accent);
                 ui.painter().text(
                     inner.center(),
                     egui::Align2::CENTER_CENTER,

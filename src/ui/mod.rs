@@ -346,7 +346,7 @@ pub(crate) fn page_panel(app: &mut App, ui: &mut egui::Ui, phone: bool) {
             // Countdown pages own their hero gradient. The generic artwork wash
             // otherwise leaves an unrelated color band behind the search bar.
             // Spotify's phone app keeps its tab pages plain.
-            let plain = phone && overview;
+            let plain = phone && (overview || page == Page::Library);
             if !countdown
                 && !plain
                 && let Some((top, bottom)) = header_wash(&palette, overview, tint)

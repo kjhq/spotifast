@@ -330,11 +330,7 @@ fn mini_player(app: &mut App, ui: &mut egui::Ui, now: &NowPlaying, card: Rect) {
         app.actions.push(Action::TogglePlay);
     }
     if !now.is_episode {
-        let saved = app.is_saved(&now.uri).unwrap_or(false);
-        let label = gettext(app.locale, "Save to Liked Songs");
-        if saved_button(ui, slot(40.0), saved, 22.0, &palette, &label).clicked() {
-            app.actions.push(Action::ToggleSaved(now.uri.clone()));
-        }
+        add_button(app, ui, slot(40.0), 22.0, now, "phone-mini-playlists");
     }
     let device = slot(40.0);
     let (device_icon, device_colour) = device_look(app, now);
@@ -466,8 +462,8 @@ fn saved_button(
         theme::paint_icon(
             ui,
             Icon::Check,
-            mark.shrink(size * 0.22),
-            size * 0.56,
+            mark.shrink(size * 0.18),
+            size * 0.64,
             Color32::BLACK,
         );
     } else {
@@ -552,11 +548,16 @@ fn home_header(app: &mut App, ui: &mut egui::Ui) {
 }
 
 /// A filter chip: green while chosen, as Spotify's are.
-fn chip(ui: &mut egui::Ui, palette: &theme::Palette, label: &str, on: bool) -> egui::Response {
+pub(crate) fn chip(
+    ui: &mut egui::Ui,
+    palette: &theme::Palette,
+    label: &str,
+    on: bool,
+) -> egui::Response {
     let galley = ui
         .painter()
-        .layout_no_wrap(label.to_owned(), theme::medium(13.0), palette.text);
-    let size = vec2(galley.size().x + 32.0, 32.0);
+        .layout_no_wrap(label.to_owned(), theme::regular(13.5), palette.text);
+    let size = vec2(galley.size().x + 28.0, 32.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, on, label));
     let (fill, text) = if on {
@@ -569,7 +570,7 @@ fn chip(ui: &mut egui::Ui, palette: &theme::Palette, label: &str, on: bool) -> e
         rect.center(),
         Align2::CENTER_CENTER,
         label,
-        theme::medium(13.0),
+        theme::regular(13.5),
         text,
     );
     response
@@ -580,21 +581,23 @@ fn search_header(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
     ui.add_space(8.0);
     ui.horizontal(|ui| {
-        ui.add_space(PAGE_PADDING);
+        ui.add_space(PAGE_PADDING - 2.0);
+        super::topbar::account_button(app, ui);
+        ui.add_space(4.0);
         theme::text(
             ui,
             gettext(app.locale, "Search"),
-            theme::bold(22.0),
+            theme::bold(24.0),
             palette.text,
         );
     });
-    ui.add_space(10.0);
+    ui.add_space(16.0);
     ui.horizontal(|ui| {
         ui.add_space(PAGE_PADDING);
         let width = ui.available_width() - PAGE_PADDING;
         super::topbar::search_box(app, ui, width);
     });
-    ui.add_space(10.0);
+    ui.add_space(16.0);
 }
 
 /// The full-screen player: the cover large, the song, the controls, where
@@ -622,8 +625,8 @@ fn now_playing(app: &mut App, ui: &mut egui::Ui, now: &NowPlaying) {
                 .show(ui, |ui| {
                     Frame::new()
                         .inner_margin(Margin {
-                            left: 20,
-                            right: 20,
+                            left: 24,
+                            right: 24,
                             top: 4,
                             bottom: 24,
                         })
@@ -640,11 +643,11 @@ fn now_playing(app: &mut App, ui: &mut egui::Ui, now: &NowPlaying) {
                                 "phone-player",
                                 app.small_art(now, side),
                                 art,
-                                8.0,
+                                4.0,
                             );
-                            ui.add_space(26.0);
+                            ui.add_space(16.0);
                             song_row(app, ui, now);
-                            ui.add_space(14.0);
+                            ui.add_space(8.0);
                             seek(app, ui, now);
                             ui.add_space(6.0);
                             transport(app, ui, now);
@@ -673,8 +676,33 @@ fn player_header(app: &mut App, ui: &mut egui::Ui) {
     {
         app.actions.push(Action::SetPhonePlayer(false));
     }
+    // The song's own menu, as Spotify keeps it top right.
+    let more = Rect::from_min_size(pos2(row.right() - 36.0, row.top()), vec2(44.0, 44.0));
+    let response = button_in(
+        ui,
+        more,
+        Icon::EllipsisVertical,
+        24.0,
+        Color32::WHITE,
+        &gettext(app.locale, "More options"),
+    );
+    if let Some(item) = app.now_playing_item() {
+        egui::Popup::menu(&response)
+            .id(Id::new("phone-player-menu"))
+            .frame(widgets::menu_frame(&palette))
+            .show(|ui| widgets::item_menu(ui, app, &item, None, None));
+    }
     let Some(from) = app.playing_from() else {
         return;
+    };
+    // Spotify names what kind of thing the songs come from.
+    let heading = match &from.page {
+        Some(Page::Playlist(_) | Page::LikedSongs) => gettext(app.locale, "Playing from Playlist"),
+        Some(Page::Album(_)) => gettext(app.locale, "Playing from Album"),
+        Some(Page::Artist(_)) => gettext(app.locale, "Playing from Artist"),
+        Some(Page::Show(_)) => gettext(app.locale, "Playing from Podcast"),
+        Some(Page::Radio(_)) => gettext(app.locale, "Playing from Radio"),
+        _ => gettext(app.locale, "Playing from"),
     };
     let middle = Rect::from_min_max(
         pos2(row.left() + 44.0, row.top()),
@@ -684,15 +712,15 @@ fn player_header(app: &mut App, ui: &mut egui::Ui) {
     painter.text(
         pos2(middle.center().x, middle.center().y - 8.0),
         Align2::CENTER_CENTER,
-        gettext(app.locale, "Playing from").to_uppercase(),
-        theme::medium(10.5),
-        Color32::from_white_alpha(200),
+        heading,
+        theme::regular(11.5),
+        Color32::from_white_alpha(220),
     );
     painter.text(
         pos2(middle.center().x, middle.center().y + 8.0),
         Align2::CENTER_CENTER,
         &from.name,
-        theme::bold(12.5),
+        theme::bold(13.0),
         palette.text,
     );
     if let Some(page) = from.page
@@ -704,11 +732,10 @@ fn player_header(app: &mut App, ui: &mut egui::Ui) {
     }
 }
 
-/// The title and artists, with add-to-playlist and like apart from each
-/// other: people asked Spotify for a like that only likes.
+/// The title and artists, and Spotify's add button.
 fn song_row(app: &mut App, ui: &mut egui::Ui, now: &NowPlaying) {
     let palette = app.palette;
-    let buttons = if now.is_episode { 0.0 } else { 88.0 };
+    let buttons = if now.is_episode { 0.0 } else { 48.0 };
     let width = ui.available_width();
     let (row, _) = ui.allocate_exact_size(vec2(width, 50.0), Sense::hover());
     let text = Rect::from_min_max(row.min, pos2(row.right() - buttons, row.bottom()));
@@ -719,7 +746,7 @@ fn song_row(app: &mut App, ui: &mut egui::Ui, now: &NowPlaying) {
     );
     text_ui.set_clip_rect(text.intersect(ui.clip_rect()));
     text_ui.spacing_mut().item_spacing.y = 3.0;
-    if theme::link(&mut text_ui, &now.title, theme::bold(21.0), palette.text).clicked() {
+    if theme::link(&mut text_ui, &now.title, theme::bold(22.0), palette.text).clicked() {
         if let Some(id) = &now.album_id {
             app.actions.push(Action::Open(Page::Album(id.clone())));
         } else if let Some(id) = &now.show_id {
@@ -730,13 +757,13 @@ fn song_row(app: &mut App, ui: &mut egui::Ui, now: &NowPlaying) {
         ui.spacing_mut().item_spacing.x = 0.0;
         let soft = Color32::from_white_alpha(200);
         if now.artists.is_empty() {
-            theme::text(ui, &now.subtitle, theme::regular(14.5), soft);
+            theme::text(ui, &now.subtitle, theme::regular(16.0), soft);
         }
         for (index, artist) in now.artists.iter().enumerate() {
             if index > 0 {
-                theme::text(ui, ", ", theme::regular(14.5), soft);
+                theme::text(ui, ", ", theme::regular(16.0), soft);
             }
-            if theme::link(ui, &artist.name, theme::regular(14.5), soft).clicked()
+            if theme::link(ui, &artist.name, theme::regular(16.0), soft).clicked()
                 && let Some(id) = &artist.id
             {
                 app.actions.push(Action::Open(Page::Artist(id.clone())));
@@ -746,46 +773,39 @@ fn song_row(app: &mut App, ui: &mut egui::Ui, now: &NowPlaying) {
     if now.is_episode {
         return;
     }
-    let saved = app.is_saved(&now.uri).unwrap_or(false);
-    let heart = Rect::from_min_size(
-        pos2(row.right() - 40.0, row.center().y - 22.0),
+    let add = Rect::from_min_size(
+        pos2(row.right() - 38.0, row.center().y - 22.0),
         vec2(44.0, 44.0),
     );
-    let (icon, colour) = if saved {
-        (Icon::HeartFilled, palette.accent)
+    add_button(app, ui, add, 28.0, now, "phone-player-playlists");
+}
+
+/// Spotify's add button: the first tap saves the song to Liked Songs; once
+/// saved, a tap opens the playlists to keep it in, Liked Songs among them.
+fn add_button(
+    app: &mut App,
+    ui: &mut egui::Ui,
+    rect: Rect,
+    size: f32,
+    now: &NowPlaying,
+    popup: &str,
+) {
+    let palette = app.palette;
+    let saved = app.is_saved(&now.uri).unwrap_or(false);
+    let popup_id = Id::new(popup);
+    let label = if saved {
+        gettext(app.locale, "Add to playlist")
     } else {
-        (Icon::Heart, Color32::WHITE)
+        gettext(app.locale, "Save to Liked Songs")
     };
-    if button_in(
-        ui,
-        heart,
-        icon,
-        25.0,
-        colour,
-        &gettext(app.locale, "Save to Liked Songs"),
-    )
-    .clicked()
-    {
+    let response = saved_button(ui, rect, saved, size, &palette, &label);
+    // The list stays open while the song is taken out of Liked Songs in it.
+    if saved || egui::Popup::is_id_open(ui.ctx(), popup_id) {
+        if let Some(item) = app.now_playing_item() {
+            super::player_bar::playlist_checklist(app, ui, &response, &item, &now.uri, popup_id);
+        }
+    } else if response.clicked() {
         app.actions.push(Action::ToggleSaved(now.uri.clone()));
-    }
-    let add = heart.translate(vec2(-44.0, 0.0));
-    let response = button_in(
-        ui,
-        add,
-        Icon::CirclePlus,
-        25.0,
-        Color32::WHITE,
-        &gettext(app.locale, "Add to playlist"),
-    );
-    if let Some(item) = app.now_playing_item() {
-        super::player_bar::playlist_checklist(
-            app,
-            ui,
-            &response,
-            &item,
-            &now.uri,
-            Id::new("phone-player-playlists"),
-        );
     }
 }
 
