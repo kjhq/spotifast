@@ -17,11 +17,15 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
     }
     let palette = app.palette;
     let locale = app.locale;
+    // 420 wide where it fits; on a phone, the screen less a margin each side,
+    // or the dialog runs off both edges.
+    let margin = if super::phone::enabled() { 20.0 } else { 24.0 };
+    let width = 420.0_f32.min(ctx.content_rect().width() - 2.0 * (16.0 + margin));
     let frame = Frame::new()
         .fill(palette.overlay)
         .stroke(Stroke::new(1.0, palette.outline))
         .corner_radius(CornerRadius::same(theme::RADIUS + 4))
-        .inner_margin(Margin::same(24))
+        .inner_margin(Margin::same(margin as i8))
         .shadow(egui::epaint::Shadow {
             offset: [0, 10],
             blur: 40,
@@ -36,7 +40,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
             80
         }))
         .show(ctx, |ui| {
-            ui.set_width(420.0);
+            ui.set_width(width);
             match dialog {
                 // Drawn by cover_art above.
                 Dialog::CoverArt { .. } => {}

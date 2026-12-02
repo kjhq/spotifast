@@ -1809,6 +1809,87 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    /// A dialog on the phone stays inside the screen: the 420-wide one
+    /// Create opened ran off both edges, cutting its title and buttons.
+    #[cfg(feature = "demo")]
+    #[test]
+    fn dialogs_fit_inside_the_phone_screen() {
+        let (mut app, ctx, root) = demo_phone("phone-dialogs");
+        for dialog in [
+            crate::model::Dialog::CreatePlaylist {
+                name: String::new(),
+                public: false,
+                add_uris: Vec::new(),
+            },
+            crate::model::Dialog::ConfirmDeletePlaylist {
+                id: "pl1".into(),
+                name: "Late night focus".into(),
+                owned: true,
+            },
+            crate::model::Dialog::EditPlaylist {
+                cover: Default::default(),
+                id: "pl1".into(),
+                name: "Late night focus".into(),
+                description: "Slow songs for working after dark".into(),
+                public: Some(true),
+            },
+            crate::model::Dialog::ConfirmPlaylistDuplicates {
+                playlist_id: "pl1".into(),
+                playlist_name: "Late night focus".into(),
+                items: Vec::new(),
+                position: None,
+                duplicate_uris: vec!["spotify:track:t1".into()],
+            },
+            crate::model::Dialog::PremiumNeeded,
+            crate::model::Dialog::PersonalAppIntro,
+            crate::model::Dialog::CoverArt {
+                url: String::new(),
+                shown: None,
+                title: "Late night focus".into(),
+            },
+        ] {
+            app.dialog = Some(dialog.clone());
+            for _ in 0..3 {
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            vec2(412.0, 880.0),
+                        )),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        show(&mut app, ui);
+                        super::super::dialogs::show(&mut app, ui.ctx());
+                    },
+                );
+                output.textures_delta.clear();
+            }
+            let rects: Vec<Rect> = ctx.memory(|memory| {
+                memory
+                    .areas()
+                    .visible_layer_ids()
+                    .into_iter()
+                    .filter(|layer| layer.order == egui::Order::Foreground)
+                    .filter_map(|layer| memory.area_rect(layer.id))
+                    .collect()
+            });
+            assert!(!rects.is_empty(), "{dialog:?} drew nothing");
+            for rect in rects {
+                assert!(
+                    rect.left() >= 0.0
+                        && rect.right() <= 412.0
+                        && rect.top() >= 0.0
+                        && rect.bottom() <= 880.0,
+                    "{dialog:?} runs off the screen: {rect:?}"
+                );
+            }
+            app.dialog = None;
+        }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[cfg(feature = "demo")]
     /// The open popup's area is as wide as the 412-point test screen.
     fn assert_sheet_spans(ctx: &egui::Context, which: &str) {
         let widths: Vec<f32> = ctx.memory(|memory| {
