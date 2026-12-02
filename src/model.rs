@@ -850,6 +850,8 @@ pub struct SearchState {
     /// a prefix; the next query of the same run replaces it.
     pub typed_entry: Option<(u64, String)>,
     pub focus_requested: bool,
+    /// Spotify's browse categories, the tiles of the empty Search page.
+    pub categories: Loadable<Vec<crate::api::models::Category>>,
 }
 
 #[derive(Default)]

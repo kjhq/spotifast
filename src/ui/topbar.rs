@@ -541,7 +541,7 @@ pub(crate) fn search_box(app: &mut App, ui: &mut egui::Ui, width: f32) {
             app.locale,
             id,
             &mut app.search.query,
-            &gettext(locale, "What do you want to play?"),
+            &gettext(locale, "What do you want to listen to?"),
             search_width,
             48.0,
             6.0,

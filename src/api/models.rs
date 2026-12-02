@@ -121,6 +121,24 @@ pub struct Cursors {
     pub before: Option<String>,
 }
 
+/// One of Spotify's browse categories (Pop, Podcasts, Workout...), the
+/// tiles of the Search page before anything is typed.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+pub struct Category {
+    #[serde(default, deserialize_with = "null_default")]
+    pub id: String,
+    #[serde(default, deserialize_with = "null_default")]
+    pub name: String,
+    #[serde(default, deserialize_with = "null_default")]
+    pub icons: Vec<Image>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub(crate) struct Categories {
+    #[serde(default)]
+    pub categories: Page<Category>,
+}
+
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
 pub struct Image {
     #[serde(default, deserialize_with = "null_default")]

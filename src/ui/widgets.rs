@@ -280,6 +280,30 @@ fn paint_cover_url(
     true
 }
 
+/// Paints a cover turned by `angle` radians about its centre, as Spotify
+/// tilts the art in its browse tiles. Nothing shows until it has loaded; the
+/// caller's clip rect trims what reaches past the tile.
+pub(super) fn paint_tilted_cover(ui: &Ui, url: &str, rect: Rect, angle: f32) {
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+    let scaled = (url.starts_with("https://") || url.starts_with("http://"))
+        .then(|| crate::images::scaled_uri(url, cover_copy_pixels(ui, rect)));
+    let uri = scaled.as_deref().unwrap_or(url);
+    let image = egui::Image::new(uri)
+        .texture_options(crate::images::COVER_TEXTURE)
+        .show_loading_spinner(false);
+    let Ok(egui::load::TexturePoll::Ready { texture }) = image.load_for_size(ui.ctx(), rect.size())
+    else {
+        return;
+    };
+    crate::images::forget_decoded(ui.ctx(), uri);
+    egui::Image::new(texture)
+        .corner_radius(CornerRadius::same(4))
+        .rotate(angle, Vec2::splat(0.5))
+        .paint_at(ui, rect);
+}
+
 fn paint_cover_texture(
     ui: &Ui,
     texture: egui::load::SizedTexture,
@@ -3643,8 +3667,9 @@ pub fn search_field_sized(
     height: f32,
     radius: f32,
 ) -> egui::Response {
-    let font_size = if height > 40.0 { 15.5 } else { 14.0 };
-    let icon_size = if height > 40.0 { 22.0 } else { 16.0 };
+    let large = height > 40.0;
+    let font_size = if large { 16.0 } else { 14.0 };
+    let icon_size = if large { 24.0 } else { 16.0 };
     let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
     let has_focus = ui.memory(|memory| memory.has_focus(id));
     let fill = if has_focus {
@@ -3661,7 +3686,12 @@ pub fn search_field_sized(
             egui::StrokeKind::Inside,
         );
     }
-    let icon_left = (height - icon_size) / 2.0 + 1.0;
+    // The phone's big box sets its glass close to the edge, as Spotify does.
+    let icon_left = if large {
+        11.0
+    } else {
+        (height - icon_size) / 2.0 + 1.0
+    };
     let icon_rect = Rect::from_min_size(
         pos2(rect.left() + icon_left, rect.center().y - icon_size / 2.0),
         Vec2::splat(icon_size),
@@ -3670,7 +3700,10 @@ pub fn search_field_sized(
         .image(palette.secondary, icon_size)
         .paint_at(ui, icon_rect);
     let field_rect = Rect::from_min_max(
-        pos2(icon_rect.right() + 10.0, rect.top() + 1.0),
+        pos2(
+            icon_rect.right() + if large { 7.0 } else { 10.0 },
+            rect.top() + 1.0,
+        ),
         pos2(rect.right() - 30.0, rect.bottom() - 1.0),
     );
     let mut child = ui.new_child(
@@ -3678,6 +3711,9 @@ pub fn search_field_sized(
             .max_rect(field_rect)
             .layout(Layout::left_to_right(Align::Center)),
     );
+    // egui paints a hint in the weak text colour whatever colour it is
+    // given, so the field's own palette sets that colour.
+    child.visuals_mut().weak_text_color = Some(palette.dim);
     // A right-to-left query is shown in reading order. The glyphs stay in
     // the buffer's order, flagged by direction, so the caret follows them.
     let text_color = palette.text;
@@ -3697,7 +3733,14 @@ pub fn search_field_sized(
         locale,
         egui::TextEdit::singleline(text)
             .id(id)
-            .hint_text(egui::RichText::new(hint).color(palette.dim))
+            .hint_text(egui::RichText::new(hint).color(palette.dim).font(
+                // The phone's big white box has Spotify's heavier hint.
+                if large {
+                    theme::semibold(font_size)
+                } else {
+                    theme::regular(font_size)
+                },
+            ))
             .font(theme::regular(font_size))
             .text_color(palette.text)
             .frame(egui::Frame::NONE)

@@ -1188,6 +1188,70 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "demo")]
+    #[test]
+    fn a_category_tile_searches_that_categorys_playlists() {
+        let (mut app, ctx, root) = demo_phone("phone-browse-tiles");
+        let screen = Rect::from_min_size(egui::Pos2::ZERO, vec2(412.0, 880.0));
+        // Inside the first tile whether or not a "Browse all" heading
+        // sits above the grid.
+        let at = egui::pos2(50.0, 90.0);
+        let press = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        for events in [
+            Vec::new(),
+            vec![egui::Event::PointerMoved(at), press(true)],
+            vec![press(false)],
+        ] {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |ui| super::super::search::browse_all(&mut app, ui),
+            );
+            output.textures_delta.clear();
+        }
+        let actions = std::mem::take(&mut app.actions);
+        assert!(
+            matches!(
+                actions.as_slice(),
+                [
+                    Action::SetSearchFilter(crate::model::SearchFilter::Playlists),
+                    Action::Search(name),
+                ] if name == "Music"
+            ),
+            "{actions:?}"
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn spotifys_browse_categories_answer_reads_in_order() {
+        let answer: crate::api::models::Categories = serde_json::from_str(
+            r#"{"categories":{"items":[
+                {"id":"0JQ5DAqbMKFQ00XGBls6ym","name":"Hip-Hop","icons":[{"url":"https://i.scdn.co/image/a","width":274,"height":274}]},
+                null,
+                {"id":"0JQ5DAqbMKFEC4WFtoNRpw","name":"Pop","icons":null}
+            ],"total":2}}"#,
+        )
+        .unwrap();
+        let names: Vec<_> = answer
+            .categories
+            .items
+            .iter()
+            .map(|category| category.name.as_str())
+            .collect();
+        assert_eq!(names, ["Hip-Hop", "Pop"]);
+        assert_eq!(answer.categories.items[0].icons.len(), 1);
+        assert!(answer.categories.items[1].icons.is_empty());
+    }
+
     #[test]
     fn the_search_tab_opens_search_and_leaves_the_keyboard_down() {
         let (mut app, ctx, root) = demo_phone("phone-search-tab");

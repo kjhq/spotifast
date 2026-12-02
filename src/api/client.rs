@@ -1240,6 +1240,14 @@ impl ApiClient {
         .await
     }
 
+    /// Spotify's browse categories in its own order, as the Search page
+    /// shows them before anything is typed.
+    pub async fn categories(&self, limit: u32) -> Result<Vec<Category>> {
+        self.get::<Categories>("/browse/categories", &[("limit", limit.to_string())])
+            .await
+            .map(|answer| answer.categories.items)
+    }
+
     pub async fn artist(&self, id: &str) -> Result<Artist> {
         self.get(&format!("/artists/{id}"), &[]).await
     }

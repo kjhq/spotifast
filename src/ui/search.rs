@@ -10,6 +10,7 @@ use crate::i18n::gettext;
 use crate::model::{Action, Loadable, Page, RowContext, SearchFilter};
 use crate::theme::{self, Icon};
 
+use super::phone;
 use super::widgets::{self, TrackRow};
 
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
@@ -83,6 +84,13 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
 fn recent(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
     ui.add_space(6.0);
+    // Spotify's phone app opens Search on its category tiles and keeps
+    // recent searches for while the box is focused.
+    let typing = ui.memory(|memory| memory.has_focus(egui::Id::new("global-search")));
+    if phone::enabled() && !typing && app.search.categories.get().is_some_and(|c| !c.is_empty()) {
+        browse_all(app, ui);
+        return;
+    }
     if !app.network_reachable && app.settings.search_history.is_empty() {
         widgets::empty_state(
             ui,
@@ -123,6 +131,113 @@ fn recent(app: &mut App, ui: &mut egui::Ui) {
             }
         }
     });
+    if !phone::enabled() && app.search.categories.get().is_some_and(|c| !c.is_empty()) {
+        ui.add_space(24.0);
+        browse_all(app, ui);
+    }
+}
+
+/// Spotify's tile colours. Tiles take them in turn, so no two neighbours
+/// share one and a category keeps its colour while Spotify's order holds.
+const TILE_COLOURS: [egui::Color32; 12] = [
+    egui::Color32::from_rgb(0xe1, 0x11, 0x8c),
+    egui::Color32::from_rgb(0x00, 0x64, 0x50),
+    egui::Color32::from_rgb(0x1e, 0x32, 0x64),
+    egui::Color32::from_rgb(0x84, 0x00, 0xe7),
+    egui::Color32::from_rgb(0x47, 0x7d, 0x95),
+    egui::Color32::from_rgb(0xe8, 0x11, 0x5b),
+    egui::Color32::from_rgb(0xba, 0x5d, 0x07),
+    egui::Color32::from_rgb(0x8d, 0x67, 0xab),
+    egui::Color32::from_rgb(0x14, 0x8a, 0x08),
+    egui::Color32::from_rgb(0x0d, 0x73, 0xec),
+    egui::Color32::from_rgb(0xaf, 0x28, 0x96),
+    egui::Color32::from_rgb(0x7d, 0x4b, 0x32),
+];
+
+/// The "Browse all" grid: one coloured tile per category, its name at the
+/// top left and its art tilted into the bottom right corner. A tile searches
+/// for the category's playlists.
+pub(super) fn browse_all(app: &mut App, ui: &mut egui::Ui) {
+    let palette = app.palette;
+    let Some(categories) = app.search.categories.get().cloned() else {
+        return;
+    };
+    if phone::enabled() {
+        // Spotify's phone app sets the tiles straight under the search box.
+        ui.add_space(6.0);
+    } else {
+        theme::section_title(ui, &palette, &gettext(app.locale, "Browse all"));
+        ui.add_space(12.0);
+    }
+    let gap = 16.0;
+    let width = ui.available_width();
+    let columns = if phone::enabled() {
+        2
+    } else {
+        ((width + gap) / (200.0 + gap)).floor().max(2.0) as usize
+    };
+    let tile_width = ((width - gap * (columns - 1) as f32) / columns as f32).floor();
+    let tile_height = if phone::enabled() {
+        (tile_width * 0.43).round()
+    } else {
+        (tile_width * 0.56).round()
+    };
+    for (row_index, row) in categories.chunks(columns).enumerate() {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            for (column, category) in row.iter().enumerate() {
+                let fill = TILE_COLOURS[(row_index * columns + column) % TILE_COLOURS.len()];
+                let (rect, response) =
+                    ui.allocate_exact_size(vec2(tile_width, tile_height), egui::Sense::click());
+                let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+                response.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &category.name)
+                });
+                if ui.is_rect_visible(rect) {
+                    paint_tile(ui, category, fill, rect, response.hovered());
+                }
+                if response.clicked() {
+                    app.actions
+                        .push(Action::SetSearchFilter(SearchFilter::Playlists));
+                    app.actions.push(Action::Search(category.name.clone()));
+                }
+            }
+        });
+        ui.add_space(gap - ui.spacing().item_spacing.y);
+    }
+}
+
+fn paint_tile(
+    ui: &mut egui::Ui,
+    category: &crate::api::models::Category,
+    mut fill: egui::Color32,
+    rect: egui::Rect,
+    hovered: bool,
+) {
+    if hovered {
+        fill = fill.gamma_multiply(0.9);
+    }
+    ui.painter()
+        .rect_filled(rect, egui::CornerRadius::same(6), fill);
+    let mut clip = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+    clip.set_clip_rect(rect.intersect(ui.clip_rect()));
+    if let Some(icon) = category.icons.first() {
+        let side = (rect.height() * 0.82).round();
+        let art = egui::Rect::from_center_size(
+            egui::pos2(rect.right() - side * 0.3, rect.bottom() - side * 0.28),
+            vec2(side, side),
+        );
+        widgets::paint_tilted_cover(&clip, &icon.url, art, 25f32.to_radians());
+    }
+    let text_width = rect.width() * 0.62;
+    let galley = clip.painter().layout(
+        category.name.clone(),
+        theme::bold(16.0),
+        egui::Color32::WHITE,
+        text_width,
+    );
+    clip.painter()
+        .galley(rect.min + vec2(12.0, 10.0), galley, egui::Color32::WHITE);
 }
 
 fn all(app: &mut App, ui: &mut egui::Ui, results: &SearchResults) {

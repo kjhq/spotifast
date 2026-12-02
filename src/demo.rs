@@ -704,6 +704,30 @@ pub fn populate(app: &mut App) {
         episodes: Some(page((0..4).map(|index| episode(index, 1)).collect())),
     });
     app.settings.search_history = vec!["Khruangbin".into(), "ambient".into(), "Rework".into()];
+    app.search.categories = Loadable::Loaded(
+        [
+            "Music",
+            "Podcasts",
+            "Live Events",
+            "Made For You",
+            "New Releases",
+            "Pop",
+            "Hip-Hop",
+            "Chill",
+            "Focus",
+            "Workout",
+            "Mood",
+            "Indie",
+        ]
+        .iter()
+        .enumerate()
+        .map(|(index, name)| crate::api::models::Category {
+            id: name.to_lowercase().replace(' ', "-"),
+            name: (*name).into(),
+            icons: image(40 + index as u32),
+        })
+        .collect(),
+    );
 
     // Playback: a remote speaker is playing the second playlist.
     app.queue = Loadable::Loaded(Queue {

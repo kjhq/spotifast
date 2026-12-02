@@ -220,6 +220,8 @@ pub enum ApiRequest {
     TopArtists {
         generation: u64,
     },
+    /// Spotify's browse categories for the empty Search page.
+    Categories,
     Recommendations {
         seed_tracks: Vec<String>,
         seed_artists: Vec<String>,
@@ -448,6 +450,7 @@ impl ApiRequest {
                 | Self::RecentlyPlayed { .. }
                 | Self::TopTracks { .. }
                 | Self::TopArtists { .. }
+                | Self::Categories
                 | Self::Recommendations { .. }
                 | Self::MadeForYou { .. }
                 | Self::NewReleases { .. }
@@ -489,6 +492,7 @@ pub enum ApiResponse {
         generation: u64,
         result: ApiResult<Vec<Artist>>,
     },
+    Categories(ApiResult<Vec<crate::api::models::Category>>),
     Recommendations {
         generation: u64,
         result: ApiResult<Vec<Track>>,
@@ -5375,7 +5379,7 @@ fn operation_for(api: &ApiGateway, request: &ApiRequest) -> Operation {
             Operation::PlaylistSearch
         }
         ApiRequest::NewReleases { .. } => Operation::UserData,
-        ApiRequest::NewReleaseTracks { .. } => Operation::Catalog,
+        ApiRequest::NewReleaseTracks { .. } | ApiRequest::Categories => Operation::Catalog,
         ApiRequest::HiddenSongs { .. } | ApiRequest::SetHiddenInPlaylist { .. } => {
             Operation::UserData
         }
@@ -6003,6 +6007,7 @@ async fn handle(
             generation,
             result: routed!(top_artists("medium_term", 20)).map(|page| page.items),
         },
+        ApiRequest::Categories => ApiResponse::Categories(routed!(categories(50))),
         ApiRequest::Recommendations {
             seed_tracks,
             seed_artists,

@@ -6789,7 +6789,13 @@ impl App {
                     self.load_new_release_page(false);
                 }
             }
-            Page::Search | Page::Library => {}
+            Page::Search => {
+                if self.network_reachable && matches!(self.search.categories, Loadable::NotLoaded) {
+                    self.search.categories = Loadable::Loading;
+                    self.backend.api(ApiRequest::Categories);
+                }
+            }
+            Page::Library => {}
             Page::LikedSongs => self.ensure_liked_songs(),
             Page::Albums => {
                 if self.network_reachable && !self.library.albums.loaded_once {
@@ -9042,6 +9048,12 @@ impl App {
                         }
                     }
                 }
+            }
+            ApiResponse::Categories(result) => {
+                if let Err(error) = &result {
+                    log::warn!("Browse categories failed: {error}");
+                }
+                self.search.categories.refresh(result);
             }
             ApiResponse::TopArtists { generation, result } => {
                 if generation != self.home.generation {
