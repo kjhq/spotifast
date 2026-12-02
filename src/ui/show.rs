@@ -254,7 +254,7 @@ fn show_actions(
         }
         let more = theme::icon_button(
             ui,
-            Icon::Ellipsis,
+            super::widgets::more_icon(),
             26.0,
             palette.secondary,
             palette.text,
@@ -463,7 +463,7 @@ pub fn episode_row(
     );
     let more = theme::icon_button(
         &mut more_ui,
-        Icon::Ellipsis,
+        super::widgets::more_icon(),
         18.0,
         palette.secondary,
         palette.text,
