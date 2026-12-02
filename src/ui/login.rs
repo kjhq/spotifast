@@ -69,6 +69,12 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, connecting: bool) {
             super::widgets::paint_vertical_gradient(ui, rect, top, palette.window);
             let waiting = connecting || matches!(app.auth, AuthStatus::WaitingForBrowser { .. });
             let steps = !waiting && show_steps(app, &ctx);
+            // Too narrow for the card and its two columns, as on a phone:
+            // the whole screen, one column, the steps under the button.
+            if rect.width() < NARROW {
+                narrow_layout(app, ui, rect, connecting, steps);
+                return;
+            }
             // Two columns share what the window has beside the card's
             // margins, down to the smallest main window.
             let column = if steps {
@@ -162,6 +168,57 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, connecting: bool) {
         });
 }
 
+/// Below this width the card and its two columns do not fit: the narrowest
+/// two columns, the gutter and the card's margins.
+const NARROW: f32 = 2.0 * 240.0 + GUTTER + 120.0;
+
+/// The sign-in screen on a phone: no card, one column the width of the
+/// screen, scrolling as a whole.
+fn narrow_layout(app: &mut App, ui: &mut egui::Ui, rect: Rect, connecting: bool, steps: bool) {
+    let palette = app.palette;
+    let margin = 24.0;
+    let width = (rect.width() - 2.0 * margin).max(0.0);
+    let mut area = egui::ScrollArea::vertical()
+        .id_salt("login-narrow-scroll")
+        .auto_shrink([false, false]);
+    if super::phone::enabled() {
+        area = area.scroll_source(super::touch::vertical_source(ui.ctx()));
+    }
+    area.show(ui, |ui| {
+        Frame::new()
+            .inner_margin(Margin {
+                left: margin as i8,
+                right: margin as i8,
+                top: 48,
+                bottom: 32,
+            })
+            .show(ui, |ui| {
+                ui.set_width(width);
+                ui.vertical_centered(|ui| {
+                    sign_in_column(app, ui, connecting, steps.then_some(width));
+                });
+                if steps {
+                    ui.add_space(32.0);
+                    setup_steps(app, ui, width);
+                }
+                ui.add_space(32.0);
+                ui.vertical_centered(|ui| {
+                    theme::text(
+                        ui,
+                        // Translators: {version} is the app's version number, such as 1.2.0.
+                        gettext(
+                            app.locale,
+                            "Spotifast {version} • not affiliated with Spotify",
+                        )
+                        .replace("{version}", env!("CARGO_PKG_VERSION")),
+                        theme::regular(11.5),
+                        palette.dim,
+                    );
+                });
+            });
+    });
+}
+
 /// What Spotify's refusal means, and what to do about it.
 fn problem_text(locale: crate::i18n::Locale, problem: SignInProblem) -> String {
     match problem {
@@ -199,7 +256,7 @@ fn sign_in_column(app: &mut App, ui: &mut egui::Ui, connecting: bool, beside: Op
     let locale = app.locale;
     let ctx = ui.ctx().clone();
     let steps = beside.is_some();
-    ui.set_width(beside.unwrap_or(COLUMN));
+    ui.set_width(beside.unwrap_or(COLUMN).min(ui.available_width()));
     ui.spacing_mut().item_spacing.y = 8.0;
     // Beside the steps the card has more to hold in the same height, so
     // the heading is smaller.

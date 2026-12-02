@@ -1904,6 +1904,54 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    /// The sign-in screen, the first a new phone shows, keeps every word on
+    /// the screen, with the steps for registering and without.
+    #[cfg(feature = "demo")]
+    #[test]
+    fn the_sign_in_screen_fits_the_phone() {
+        for client_id in [None, Some("0123456789abcdef0123456789abcdef")] {
+            let (mut app, ctx, root) = demo_phone("phone-sign-in");
+            app.auth = crate::backend::AuthStatus::SignedOut;
+            app.user = None;
+            app.settings.web_client_id = client_id.map(str::to_owned);
+            let mut words = Vec::new();
+            for _ in 0..3 {
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            vec2(412.0, 880.0),
+                        )),
+                        ..Default::default()
+                    },
+                    |ui| super::super::show(&mut app, ui),
+                );
+                output.textures_delta.clear();
+                words = output
+                    .shapes
+                    .iter()
+                    .filter_map(|clipped| match &clipped.shape {
+                        egui::Shape::Text(text) if !text.galley.text().trim().is_empty() => {
+                            Some((text.galley.text().to_owned(), text.visual_bounding_rect()))
+                        }
+                        _ => None,
+                    })
+                    .collect();
+            }
+            assert!(
+                words.iter().any(|(text, _)| text == "Spotifast"),
+                "no sign-in screen: {words:?}"
+            );
+            for (text, rect) in words {
+                assert!(
+                    rect.left() >= 0.0 && rect.right() <= 412.0,
+                    "{text:?} runs off the screen at {rect:?} ({client_id:?})"
+                );
+            }
+            let _ = std::fs::remove_dir_all(root);
+        }
+    }
+
     /// No phone page is wider than the screen: one wide control hides the
     /// right edge of everything laid out after it.
     #[cfg(feature = "demo")]
