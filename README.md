@@ -25,8 +25,7 @@ framework behind a family of native desktop apps. It plays music through
 [Spotify Soloist](https://spotifast.rocks/soloist/) or the built-in
 [librespot](https://github.com/librespot-org/librespot) player, and has no browser engine.
 
-The interface includes complete
-[translations for all supported languages](docs/_reference/translating.md#languages-and-coverage).
+The interface is in English.
 
 **Playback needs Spotify Premium.** Free accounts can browse and search, but
 cannot play music through Spotifast.
@@ -167,9 +166,7 @@ request. To look at the interface without a Spotify account, run:
 cargo run --features demo -- --demo
 ```
 
-Translations live in `assets/i18n/`; see
-[Translating Spotifast](docs/_reference/translating.md). Release packaging
-is described in [PACKAGING.md](PACKAGING.md).
+Release packaging is described in [PACKAGING.md](PACKAGING.md).
 
 ## More native apps
 

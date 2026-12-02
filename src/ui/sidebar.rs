@@ -2945,11 +2945,9 @@ mod ordering_tests {
     }
 
     #[test]
-    fn folder_names_and_subtitles_follow_the_locale() {
-        use crate::i18n::Locale;
+    fn unnamed_folders_get_a_name_and_a_count() {
         use crate::player::RootlistEntry::{FolderEnd, FolderStart, Playlist};
         let mut app = app("folder-locale");
-        app.locale = Locale::German;
         app.rootlist = vec![
             FolderStart {
                 id: "folder".into(),
@@ -2961,9 +2959,9 @@ mod ordering_tests {
         ];
         let mut entries = vec![];
         folder_rows(&app, "", &mut entries);
-        assert_eq!(entries[0].name, "Ordner");
-        assert_eq!(entries[0].subtitle, "Ordner • 2 Playlists");
-        assert_eq!(entries[0].grid_subtitle, "2 Playlists");
+        assert_eq!(entries[0].name, "Folder");
+        assert_eq!(entries[0].subtitle, "Folder • 2 playlists");
+        assert_eq!(entries[0].grid_subtitle, "2 playlists");
         app.backend.shutdown();
     }
 

@@ -14129,12 +14129,6 @@ impl App {
                 ctx.set_theme(self.theme_preference());
                 self.apply_theme(ctx);
             }
-            Action::SetLanguage(choice) => {
-                self.settings.language = choice;
-                self.locale = choice.resolve();
-                self.mark_settings_dirty();
-                ctx.request_repaint();
-            }
             Action::SetCustomTheme(filename) => {
                 if let Some(theme) = self.custom_themes.find(&filename) {
                     self.settings.custom_theme_cache = Some(theme.clone());
@@ -16420,19 +16414,15 @@ mod tests {
         }
     }
 
-    /// #623: the missing-output message the sink reports is the one the
-    /// catalogues translate.
+    /// #623: the missing-output message reads as the sink reports it.
     #[test]
-    fn a_missing_audio_output_is_reported_in_the_users_language() {
+    fn a_missing_audio_output_is_reported_as_the_sink_says() {
         assert_eq!(
             engine_error_text(Locale::English, crate::sink::NO_DEVICE),
             crate::sink::NO_DEVICE
         );
-        let german = engine_error_text(Locale::German, crate::sink::NO_DEVICE);
-        assert_ne!(german, crate::sink::NO_DEVICE);
-        assert!(!german.is_empty());
         assert_eq!(
-            engine_error_text(Locale::German, "Something else"),
+            engine_error_text(Locale::English, "Something else"),
             "Something else"
         );
     }
@@ -25871,38 +25861,6 @@ mod tests {
             restored.flush_files();
             assert_eq!(Settings::load(&restored.dirs.settings_file()), accepted);
         }
-        std::fs::remove_dir_all(app.dirs.config.parent().unwrap()).unwrap();
-    }
-
-    #[test]
-    fn a_chosen_language_applies_at_once_and_survives_a_restart() {
-        use crate::i18n::Locale;
-        use crate::settings::LanguageChoice;
-        let mut app = test_app("language-choice");
-        app.backend.shutdown();
-        let ctx = egui::Context::default();
-        assert_eq!(app.locale, Locale::English);
-        let choice = LanguageChoice::Locale(Locale::PortugueseBrazil);
-        app.apply(Action::SetLanguage(choice), &ctx);
-        assert_eq!(app.locale, Locale::PortugueseBrazil);
-        assert!(app.settings_dirty);
-        app.save_settings();
-        app.flush_files();
-        let saved = Settings::load(&app.dirs.settings_file());
-        assert_eq!(saved.language, choice);
-        let mut restarted = App::new(
-            &Waker::default(),
-            app.dirs.clone(),
-            saved,
-            AppOptions {
-                media_controls: false,
-                restore_sign_in: false,
-                tray: false,
-                autostart: false,
-            },
-        );
-        restarted.backend.shutdown();
-        assert_eq!(restarted.locale, Locale::PortugueseBrazil);
         std::fs::remove_dir_all(app.dirs.config.parent().unwrap()).unwrap();
     }
 

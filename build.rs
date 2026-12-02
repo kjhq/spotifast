@@ -1,4 +1,4 @@
-//! Compiles translations, embeds Windows resources and links GLEW for libprojectM.
+//! Embeds Windows resources and links GLEW for libprojectM.
 
 /// Known names for vcpkg's static GLEW library, in preferred order.
 /// Names differ across vcpkg versions and triplets, so use the installed one.
@@ -45,7 +45,6 @@ fn glew_library(lib: &std::path::Path) -> Option<&'static str> {
 fn main() {
     #[cfg(feature = "soloist-native-audio")]
     native_soloist_audio();
-    fastframe_i18n::build::compile_catalogs("assets/i18n");
     #[cfg(windows)]
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         println!("cargo:rerun-if-changed=packaging/windows/spotifast.ico");

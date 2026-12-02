@@ -283,13 +283,8 @@ x11rb = { version = "0.13", default-features = false }
 [build-dependencies]
 # Compile the small macOS and Windows Soloist audio adapters.
 cc = { version = "1", optional = true }
-# Drops unfinished PO entries and compiles catalog text and gettext plural
-# expressions to Rust. Ordinary builds do not need gettext tools.
-fastframe-i18n = { git = "https://github.com/crmne/fastframe", tag = "v0.17.2", features = ["build"] }
 
 [dev-dependencies]
-# Checks that every catalog covers the template and keeps its placeholders.
-polib = "0.3"
 # Run connection-deadline regressions with a virtual clock.
 tokio = { version = "1", features = ["test-util"] }
 

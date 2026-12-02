@@ -1090,23 +1090,14 @@ mod tests {
         for (json, choice) in [
             (serde_json::json!("system"), LanguageChoice::System),
             (
-                serde_json::json!("es"),
-                LanguageChoice::Locale(Locale::Spanish),
+                serde_json::json!("en"),
+                LanguageChoice::Locale(Locale::English),
             ),
-            (
-                serde_json::json!("pt-BR"),
-                LanguageChoice::Locale(Locale::PortugueseBrazil),
-            ),
-            (
-                serde_json::json!("zh-Hant"),
-                LanguageChoice::Locale(Locale::ChineseTraditional),
-            ),
-            (
-                serde_json::json!("de"),
-                LanguageChoice::Locale(Locale::German),
-            ),
-            // A language a later version added, or a hand-edited typo, keeps
-            // the rest of the file and follows the system.
+            // A language from before Spotifast was English only, a hand-edited
+            // typo, or anything else keeps the rest of the file and shows
+            // English.
+            (serde_json::json!("es"), LanguageChoice::System),
+            (serde_json::json!("de-DE"), LanguageChoice::System),
             (serde_json::json!("tlh"), LanguageChoice::System),
             (serde_json::json!(7), LanguageChoice::System),
             (serde_json::Value::Null, LanguageChoice::System),
