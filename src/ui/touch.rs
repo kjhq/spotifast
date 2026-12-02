@@ -1,0 +1,293 @@
+//! One finger, one direction: how the phone's nested scrolling behaves.
+//!
+//! The phone's pages scroll up and down while shelves and chip rows inside
+//! them scroll sideways. egui hands a drag to the innermost scroll area under
+//! the finger whatever way the finger moves, so a page could not be scrolled
+//! from a shelf. Here the finger's first clear movement picks the direction
+//! and keeps it until it lifts, as Spotify's app does: sideways moves the
+//! shelf it landed on, up and down moves the page.
+
+use egui::{Context, Id, Pos2, Rect};
+
+/// How far a finger travels before its direction counts, in points.
+const SLOP: f32 = 8.0;
+
+/// Kinetic scrolling's slowdown, in points per second squared, as egui's own
+/// scroll areas use.
+const FRICTION: f32 = 1000.0;
+
+/// Below this speed, in points per second, a fling stops.
+const STOP_SPEED: f32 = 20.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Axis {
+    Horizontal,
+    Vertical,
+}
+
+/// The current gesture: where it went down and, once decided, its direction.
+#[derive(Clone, Copy, Debug, Default)]
+struct Gesture {
+    origin: Option<Pos2>,
+    axis: Option<Axis>,
+}
+
+fn gesture_id() -> Id {
+    Id::new("touch-gesture")
+}
+
+/// Marks the screen as a touch screen from the very first frame.
+///
+/// egui turns drag scrolling on only once it has seen a touch, and it finds
+/// what a press lands on from the frame before, so without this the first
+/// swipe after launch scrolled nothing. A cancelled touch of its own device
+/// sets that up and touches nothing.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub fn prime(raw_input: &mut egui::RawInput, primed: &mut bool) {
+    if *primed {
+        return;
+    }
+    *primed = true;
+    raw_input.events.insert(
+        0,
+        egui::Event::Touch {
+            device_id: egui::TouchDeviceId(u64::MAX),
+            id: egui::TouchId(0),
+            phase: egui::TouchPhase::Cancel,
+            pos: Pos2::ZERO,
+            force: None,
+        },
+    );
+}
+
+/// Follows the finger for this frame. Call once per frame before anything
+/// asks [`axis`].
+pub fn update(ctx: &Context) {
+    let (down, origin, at) = ctx.input(|input| {
+        (
+            input.pointer.primary_down(),
+            input.pointer.press_origin(),
+            input.pointer.interact_pos(),
+        )
+    });
+    ctx.data_mut(|data| {
+        let gesture = data.get_temp_mut_or_default::<Gesture>(gesture_id());
+        if !down {
+            // Kept for the frame the finger lifts, so a fling knows its way.
+            if gesture.origin.is_some() && origin.is_none() {
+                *gesture = Gesture::default();
+            }
+            return;
+        }
+        if gesture.origin != origin {
+            *gesture = Gesture { origin, axis: None };
+        }
+        if gesture.axis.is_none()
+            && let (Some(origin), Some(at)) = (origin, at)
+        {
+            let moved = at - origin;
+            if moved.length() >= SLOP {
+                gesture.axis = Some(if moved.x.abs() > moved.y.abs() {
+                    Axis::Horizontal
+                } else {
+                    Axis::Vertical
+                });
+            }
+        }
+    });
+}
+
+/// The direction the finger on the screen has taken, once it has.
+pub fn axis(ctx: &Context) -> Option<Axis> {
+    ctx.data(|data| data.get_temp::<Gesture>(gesture_id()))
+        .and_then(|gesture| gesture.axis)
+}
+
+/// Whether a page's up-and-down scrolling may follow the finger now: not
+/// while it moves a shelf sideways.
+pub fn vertical_allowed(ctx: &Context) -> bool {
+    axis(ctx) != Some(Axis::Horizontal)
+}
+
+/// A sideways scroller's own state between frames: where it was last
+/// drawn, its offset and its fling.
+#[derive(Clone, Copy, Debug, Default)]
+struct Sideways {
+    rect: Option<Rect>,
+    offset: f32,
+    velocity: f32,
+}
+
+/// Shows a sideways scroll area that a finger moves only with a sideways
+/// gesture that started on it; an up-and-down one passes to the page.
+/// With a mouse it is the plain scroll area.
+pub fn horizontal<R>(
+    ui: &mut egui::Ui,
+    key: impl std::hash::Hash + std::fmt::Debug,
+    area: egui::ScrollArea,
+    touch: bool,
+    contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> egui::scroll_area::ScrollAreaOutput<R> {
+    if !touch {
+        return area.show(ui, contents);
+    }
+    // Its own key: several shelves share one page and one parent id.
+    let key = ui.make_persistent_id(("touch-sideways", key));
+    let mut state = ui
+        .data(|data| data.get_temp::<Sideways>(key))
+        .unwrap_or_default();
+    let (origin, delta, released, velocity, dt) = ui.input(|input| {
+        (
+            input.pointer.press_origin(),
+            input.pointer.delta(),
+            input.pointer.any_released(),
+            input.pointer.velocity(),
+            input.stable_dt.min(0.1),
+        )
+    });
+    let mine = origin.is_some_and(|origin| state.rect.is_some_and(|rect| rect.contains(origin)));
+    let mut moved = false;
+    if mine && axis(ui.ctx()) == Some(Axis::Horizontal) {
+        state.offset -= delta.x;
+        state.velocity = 0.0;
+        moved = true;
+        if released {
+            state.velocity = velocity.x;
+        }
+    } else if state.velocity.abs() >= STOP_SPEED {
+        state.offset -= state.velocity * dt;
+        let slower = state.velocity.abs() - FRICTION * dt;
+        state.velocity = if slower <= STOP_SPEED {
+            0.0
+        } else {
+            slower * state.velocity.signum()
+        };
+        moved = true;
+        ui.ctx().request_repaint();
+    } else {
+        state.velocity = 0.0;
+    }
+    let mut area = area.scroll_source(egui::scroll_area::ScrollSource {
+        drag: egui::scroll_area::DragScroll::Never,
+        ..Default::default()
+    });
+    if moved {
+        area = area.horizontal_scroll_offset(state.offset.max(0.0));
+    }
+    let output = area.show(ui, contents);
+    let most = (output.content_size.x - output.inner_rect.width()).max(0.0);
+    state.offset = output.state.offset.x.clamp(0.0, most);
+    if state.offset <= 0.0 || state.offset >= most {
+        state.velocity = 0.0;
+    }
+    // The shelf's own box: `inner_rect` reaches only as far down as the
+    // page's first screen, so once the page scrolled it missed the finger.
+    state.rect = Some(Rect::from_min_size(
+        output.inner_rect.min,
+        egui::vec2(output.inner_rect.width(), output.content_size.y),
+    ));
+    ui.data_mut(|data| data.insert_temp(key, state));
+    output
+}
+
+/// The scroll source of a phone page or list that scrolls up and down: the
+/// finger always drags it, from the first touch, except while it moves a
+/// shelf sideways.
+pub fn vertical_source(ctx: &Context) -> egui::scroll_area::ScrollSource {
+    egui::scroll_area::ScrollSource {
+        drag: if vertical_allowed(ctx) {
+            egui::scroll_area::DragScroll::Always
+        } else {
+            egui::scroll_area::DragScroll::Never
+        },
+        ..Default::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::Vec2;
+
+    fn run(ctx: &Context, events: Vec<egui::Event>) {
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 800.0))),
+                events,
+                ..Default::default()
+            },
+            |ui| update(ui.ctx()),
+        )
+        .textures_delta
+        .clear();
+    }
+
+    fn press(pos: Pos2, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    #[test]
+    fn the_first_clear_movement_sets_the_direction_until_the_finger_lifts() {
+        let ctx = Context::default();
+        let down = egui::pos2(200.0, 400.0);
+        run(
+            &ctx,
+            vec![egui::Event::PointerMoved(down), press(down, true)],
+        );
+        assert_eq!(axis(&ctx), None);
+        // Within the slop nothing is decided.
+        run(
+            &ctx,
+            vec![egui::Event::PointerMoved(down + Vec2::new(3.0, 1.0))],
+        );
+        assert_eq!(axis(&ctx), None);
+        run(
+            &ctx,
+            vec![egui::Event::PointerMoved(down + Vec2::new(20.0, 4.0))],
+        );
+        assert_eq!(axis(&ctx), Some(Axis::Horizontal));
+        // Turning up later keeps the sideways choice.
+        run(
+            &ctx,
+            vec![egui::Event::PointerMoved(down + Vec2::new(22.0, -90.0))],
+        );
+        assert_eq!(axis(&ctx), Some(Axis::Horizontal));
+        assert!(!vertical_allowed(&ctx));
+        let up = down + Vec2::new(22.0, -90.0);
+        run(&ctx, vec![press(up, false), egui::Event::PointerGone]);
+        run(&ctx, Vec::new());
+        assert_eq!(axis(&ctx), None);
+        // A new finger going up is vertical.
+        run(
+            &ctx,
+            vec![egui::Event::PointerMoved(down), press(down, true)],
+        );
+        run(
+            &ctx,
+            vec![egui::Event::PointerMoved(down - Vec2::new(2.0, 30.0))],
+        );
+        assert_eq!(axis(&ctx), Some(Axis::Vertical));
+        assert!(vertical_allowed(&ctx));
+    }
+
+    #[test]
+    fn priming_adds_one_cancelled_touch_once() {
+        let mut primed = false;
+        let mut input = egui::RawInput::default();
+        prime(&mut input, &mut primed);
+        prime(&mut input, &mut primed);
+        assert_eq!(input.events.len(), 1);
+        assert!(matches!(
+            input.events[0],
+            egui::Event::Touch {
+                phase: egui::TouchPhase::Cancel,
+                ..
+            }
+        ));
+    }
+}

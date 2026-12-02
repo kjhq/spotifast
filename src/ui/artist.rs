@@ -1,5 +1,6 @@
 //! The artist page.
 
+use super::widgets::PhoneSheet as _;
 use std::sync::Arc;
 
 use crate::api::models::{Artist, PlayableItem, pick_image};
@@ -195,6 +196,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, id: &str) {
                                 egui::Popup::context_menu(&card.response)
                                     .id(ui.make_persistent_id(("discography-menu", &album.uri)))
                                     .frame(widgets::menu_frame(&palette))
+                                    .phone_sheet(&palette)
                                     .show(|ui| {
                                         widgets::context_menu_items(
                                             ui,
@@ -298,6 +300,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, id: &str) {
                         egui::Popup::context_menu(&card.response)
                             .id(ui.make_persistent_id(("related-artist-menu", &artist.uri)))
                             .frame(widgets::menu_frame(&palette))
+                            .phone_sheet(&palette)
                             .show(|ui| {
                                 widgets::context_menu_items(
                                     ui,
@@ -575,6 +578,7 @@ fn artist_actions(app: &mut App, ui: &mut egui::Ui, artist: &Artist) {
         );
         egui::Popup::menu(&more)
             .frame(widgets::menu_frame(&palette))
+            .phone_sheet(&palette)
             .show(|ui| widgets::context_menu_items(ui, app, &artist.uri, &artist.name, None));
     });
     ui.add_space(20.0);

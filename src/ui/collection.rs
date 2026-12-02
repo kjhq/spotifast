@@ -1,5 +1,6 @@
 //! Playlist, album, and Liked Songs pages: a hero, actions, and a track table.
 
+use super::widgets::PhoneSheet as _;
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -477,6 +478,7 @@ pub fn actions_row(
             );
             egui::Popup::menu(&more)
                 .frame(widgets::menu_frame(&palette))
+                .phone_sheet(&palette)
                 .show(|ui| {
                     if let Some(seed) = &actions.save_radio {
                         // As narrow as every other item menu.

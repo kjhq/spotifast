@@ -25,6 +25,7 @@ pub mod sidebar;
 pub mod skin_cards;
 mod soloist;
 pub mod topbar;
+pub(crate) mod touch;
 mod update;
 pub mod widgets;
 pub mod winamp;
@@ -390,6 +391,9 @@ pub(crate) fn page_panel(app: &mut App, ui: &mut egui::Ui, phone: bool) {
             let mut area = egui::ScrollArea::vertical()
                 .id_salt(("page", &page_key))
                 .auto_shrink([false, false]);
+            if phone {
+                area = area.scroll_source(touch::vertical_source(ui.ctx()));
+            }
             if let Some((_, offset)) = app.restore_scroll.take().filter(|(at, _)| *at == page_key) {
                 area = area.vertical_scroll_offset(offset);
             }

@@ -18,6 +18,18 @@ pub const CARD_ART: f32 = CARD_WIDTH - 24.0;
 pub const CARD_GAP: f32 = 14.0;
 pub const PAGE_PADDING: f32 = 24.0;
 
+/// What a row or card senses. With a mouse it takes drags too, to drop a
+/// song on a playlist. On a touch screen that same drag is a finger
+/// scrolling the list, and a row that took it left the list stuck, so there
+/// rows and cards take taps alone and the list beneath scrolls.
+pub fn row_sense(ui: &Ui) -> Sense {
+    if super::phone::enabled() || ui.input(|input| input.has_touch_screen()) {
+        Sense::click()
+    } else {
+        Sense::click_and_drag()
+    }
+}
+
 /// Draws an image (or a placeholder) in a square.
 pub fn cover(
     ui: &mut Ui,
@@ -449,6 +461,137 @@ pub fn load_more_when_near_end(ui: &Ui, app: &mut App, page: Page, can_load: boo
 }
 
 /// One entry in a popup menu. Closes the menu when chosen.
+/// A menu row's height, icon size and text size: finger sized on the
+/// phone, as Spotify's sheets are, and compact for a mouse.
+fn menu_metrics() -> (f32, f32, f32) {
+    if super::phone::enabled() {
+        (52.0, 24.0, 16.0)
+    } else {
+        (28.0, 16.0, 13.5)
+    }
+}
+
+/// Sets a menu's width: the sheet's full width on the phone, `min` to
+/// `max` elsewhere.
+pub fn menu_width(ui: &mut Ui, min: f32, max: f32) {
+    if super::phone::enabled() {
+        let full = ui.available_width().max(min);
+        ui.set_min_width(full);
+    } else {
+        ui.set_min_width(min);
+        ui.set_max_width(max);
+    }
+}
+
+/// On the phone a menu opens as a sheet across the foot of the screen,
+/// with the screen above dimmed, as Spotify's menus do; a tap above it
+/// closes it. Elsewhere the menu stays where it was asked to open.
+pub trait PhoneSheet {
+    fn phone_sheet(self, palette: &Palette) -> Self;
+}
+
+impl PhoneSheet for egui::Popup<'_> {
+    fn phone_sheet(self, palette: &Palette) -> Self {
+        if !super::phone::enabled() {
+            return self;
+        }
+        let screen = super::phone::screen(self.ctx());
+        if self.is_open() {
+            sheet_scrim(self.ctx());
+        }
+        self.anchor(egui::PopupAnchor::Position(screen.left_bottom()))
+            .align(egui::RectAlign::TOP_START)
+            .align_alternatives(&[])
+            .gap(0.0)
+            .width(screen.width())
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .frame(sheet_frame(palette))
+    }
+}
+
+/// Dims the whole screen under an open sheet and takes its taps, so a tap
+/// beside the sheet only closes it and does not reach the page below.
+fn sheet_scrim(ctx: &egui::Context) {
+    let screen = ctx.content_rect();
+    let area = egui::Area::new(egui::Id::new("phone-sheet-scrim"))
+        .order(egui::Order::Middle)
+        .fixed_pos(screen.min)
+        .constrain(false)
+        .sense(Sense::click())
+        .show(ctx, |ui| {
+            ui.expand_to_include_rect(screen);
+            ui.painter()
+                .rect_filled(screen, 0.0, Color32::from_black_alpha(150));
+        });
+    // Above the tabs and the mini player, which float in the same order.
+    ctx.move_to_top(area.response.layer_id);
+}
+
+/// The phone's menu sheet, rounded at the top.
+fn sheet_frame(palette: &Palette) -> egui::Frame {
+    egui::Frame::new()
+        .fill(if palette.dark {
+            Color32::from_rgb(0x28, 0x28, 0x28)
+        } else {
+            palette.overlay
+        })
+        .corner_radius(CornerRadius {
+            nw: 12,
+            ne: 12,
+            sw: 0,
+            se: 0,
+        })
+        .inner_margin(egui::Margin {
+            left: 8,
+            right: 8,
+            top: 12,
+            bottom: 16,
+        })
+}
+
+/// The top of a phone menu sheet: what the menu is for, with its cover,
+/// as Spotify's sheets open. Nothing elsewhere.
+pub fn sheet_header(
+    ui: &mut Ui,
+    palette: &Palette,
+    cover_url: Option<&str>,
+    fallback: Icon,
+    title: &str,
+    subtitle: &str,
+) {
+    if !super::phone::enabled() {
+        return;
+    }
+    ui.horizontal(|ui| {
+        ui.add_space(8.0);
+        cover(ui, palette, cover_url, 48.0, 4.0, fallback);
+        ui.add_space(6.0);
+        ui.vertical(|ui| {
+            ui.add_space(4.0);
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(title)
+                        .font(theme::bold(16.0))
+                        .color(palette.text),
+                )
+                .truncate(),
+            );
+            if !subtitle.is_empty() {
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(subtitle)
+                            .font(theme::regular(14.0))
+                            .color(palette.secondary),
+                    )
+                    .truncate(),
+                );
+            }
+        });
+    });
+    ui.add_space(10.0);
+    menu_separator(ui, palette);
+}
+
 pub fn menu_item(ui: &mut Ui, palette: &Palette, icon: Option<Icon>, label: &str) -> bool {
     menu_item_enabled(ui, palette, icon, label, true)
 }
@@ -475,14 +618,19 @@ fn menu_item_response(
     highlighted: bool,
 ) -> (egui::Response, bool) {
     let width = ui.available_width();
+    let (height, icon_size, font) = menu_metrics();
     let (rect, response) = ui.allocate_exact_size(
-        vec2(width, 28.0),
+        vec2(width, height),
         if enabled {
             Sense::click()
         } else {
             Sense::hover()
         },
     );
+    if response.clicked() && super::phone::enabled() {
+        // The sheet ignores taps inside it, so its rows close it.
+        ui.close();
+    }
     if ui.is_rect_visible(rect) {
         if (response.hovered() || highlighted) && enabled {
             ui.painter()
@@ -491,25 +639,27 @@ fn menu_item_response(
         let color = if enabled { palette.text } else { palette.dim };
         let mut x = rect.left() + 10.0;
         if let Some(icon) = icon {
-            let icon_rect =
-                Rect::from_center_size(pos2(x + 8.0, rect.center().y), Vec2::splat(16.0));
+            let icon_rect = Rect::from_center_size(
+                pos2(x + icon_size / 2.0, rect.center().y),
+                Vec2::splat(icon_size),
+            );
             icon.image(
                 if enabled {
                     palette.secondary
                 } else {
                     palette.dim
                 },
-                16.0,
+                icon_size,
             )
             .paint_at(ui, icon_rect);
-            x += 26.0;
+            x += icon_size + 10.0 + if super::phone::enabled() { 6.0 } else { 0.0 };
         }
         // A playlist can be named a paragraph; the label ends at the menu's
         // edge instead of running past it.
         let galley = crate::bidi::layout(
             ui.painter(),
             label,
-            theme::regular(13.5),
+            theme::regular(font),
             color,
             (rect.right() - 10.0 - x).max(0.0),
             1,
@@ -581,10 +731,23 @@ fn submenu<R>(
     add_contents: impl FnOnce(&mut Ui) -> R,
 ) -> Option<egui::InnerResponse<R>> {
     let width = ui.available_width();
-    let (rect, response) = ui.allocate_exact_size(vec2(width, 28.0), Sense::click());
+    let (height, icon_size, font) = menu_metrics();
+    let phone = super::phone::enabled();
+    let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
     let is_in_menu = egui::menu::is_in_menu(ui);
     let submenu_id = egui::menu::SubMenu::id_from_widget_id(response.id);
-    let is_open = if is_in_menu {
+    // On the phone a submenu opens in place under its row: a sheet spans
+    // the screen, so there is no room beside it.
+    let inline_id = response.id.with("phone-inline");
+    if phone && response.clicked() {
+        ui.data_mut(|data| {
+            let open = data.get_temp_mut_or_default::<bool>(inline_id);
+            *open = !*open;
+        });
+    }
+    let is_open = if phone {
+        ui.data(|data| data.get_temp::<bool>(inline_id).unwrap_or(false))
+    } else if is_in_menu {
         egui::menu::MenuState::from_ui(ui, |state, _| state.open_item == Some(submenu_id))
     } else {
         egui::Popup::menu(&response).is_open()
@@ -598,43 +761,63 @@ fn submenu<R>(
         let color = palette.text;
         let mut x = rect.left() + 10.0;
         if let Some(icon) = icon {
-            let icon_rect =
-                Rect::from_center_size(pos2(x + 8.0, rect.center().y), Vec2::splat(16.0));
-            icon.image(palette.secondary, 16.0).paint_at(ui, icon_rect);
-            x += 26.0;
+            let icon_rect = Rect::from_center_size(
+                pos2(x + icon_size / 2.0, rect.center().y),
+                Vec2::splat(icon_size),
+            );
+            icon.image(palette.secondary, icon_size)
+                .paint_at(ui, icon_rect);
+            x += icon_size + 10.0 + if phone { 6.0 } else { 0.0 };
         }
 
-        let arrow_galley = crate::bidi::layout(
-            ui.painter(),
-            egui::menu::SubMenuButton::RIGHT_ARROW,
-            theme::regular(11.0),
-            palette.secondary,
-            16.0,
-            1,
-            None,
-        );
-        let arrow_width = arrow_galley.size().x;
-        let arrow_rect = Rect::from_min_max(
-            pos2(
-                rect.right() - 10.0 - arrow_width,
-                rect.center().y - arrow_galley.size().y / 2.0,
-            ),
-            pos2(
-                rect.right() - 10.0,
-                rect.center().y + arrow_galley.size().y / 2.0,
-            ),
-        );
-        ui.painter().galley(
-            crate::bidi::galley_pos(arrow_rect, &arrow_galley),
-            arrow_galley,
-            palette.secondary,
-        );
+        let arrow_width = if phone {
+            let chevron = if is_open {
+                Icon::ChevronUp
+            } else {
+                Icon::ChevronDown
+            };
+            let arrow_rect = Rect::from_center_size(
+                pos2(rect.right() - 10.0 - 10.0, rect.center().y),
+                Vec2::splat(20.0),
+            );
+            chevron
+                .image(palette.secondary, 20.0)
+                .paint_at(ui, arrow_rect);
+            20.0
+        } else {
+            let arrow_galley = crate::bidi::layout(
+                ui.painter(),
+                egui::menu::SubMenuButton::RIGHT_ARROW,
+                theme::regular(11.0),
+                palette.secondary,
+                16.0,
+                1,
+                None,
+            );
+            let arrow_width = arrow_galley.size().x;
+            let arrow_rect = Rect::from_min_max(
+                pos2(
+                    rect.right() - 10.0 - arrow_width,
+                    rect.center().y - arrow_galley.size().y / 2.0,
+                ),
+                pos2(
+                    rect.right() - 10.0,
+                    rect.center().y + arrow_galley.size().y / 2.0,
+                ),
+            );
+            ui.painter().galley(
+                crate::bidi::galley_pos(arrow_rect, &arrow_galley),
+                arrow_galley,
+                palette.secondary,
+            );
+            arrow_width
+        };
 
         let max_text_width = (rect.right() - 10.0 - arrow_width - 6.0 - x).max(0.0);
         let galley = crate::bidi::layout(
             ui.painter(),
             label,
-            theme::regular(13.5),
+            theme::regular(font),
             color,
             max_text_width,
             1,
@@ -654,6 +837,12 @@ fn submenu<R>(
         egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
     });
     theme::focus_ring(ui, &response);
+    if phone {
+        return is_open.then(|| {
+            let inner = ui.indent(inline_id, add_contents).inner;
+            egui::InnerResponse::new(inner, response)
+        });
+    }
     let mut config = egui::menu::MenuConfig::find(ui);
     if let Some(close_behavior) = close_behavior {
         config = config.close_behavior(close_behavior);
@@ -710,8 +899,7 @@ pub fn picked_menu(
 ) {
     let palette = app.palette;
     let locale = app.locale;
-    ui.set_min_width(220.0);
-    ui.set_max_width(300.0);
+    menu_width(ui, 220.0, 300.0);
     let count = songs.len();
     let uris: Vec<String> = songs.iter().map(|item| item.uri().to_string()).collect();
     ui.add_space(4.0);
@@ -945,8 +1133,7 @@ pub(crate) fn playlist_picker(
 ) -> egui::Response {
     let palette = app.palette;
     let locale = app.locale;
-    ui.set_min_width(220.0);
-    ui.set_max_width(300.0);
+    menu_width(ui, 220.0, 300.0);
     let width = ui.available_width();
     let field_id = ui.make_persistent_id("playlist-filter");
     let highlight_id = ui.make_persistent_id("playlist-highlight");
@@ -1234,8 +1421,15 @@ fn item_menu_at(
 ) {
     let palette = app.palette;
     let locale = app.locale;
-    ui.set_min_width(220.0);
-    ui.set_max_width(300.0);
+    menu_width(ui, 220.0, 300.0);
+    sheet_header(
+        ui,
+        &palette,
+        item.image(64),
+        Icon::Music,
+        item.name(),
+        &item.subtitle(),
+    );
     let uri = item.uri().to_string();
     let label = item.name().to_string();
     // A local file queues only on this computer's player (#1002).
@@ -1469,8 +1663,7 @@ fn item_menu_at(
                 Some(Icon::Copy),
                 &gettext(locale, "Copy details"),
                 |ui| {
-                    ui.set_min_width(200.0);
-                    ui.set_max_width(300.0);
+                    menu_width(ui, 200.0, 300.0);
                     if has_title && menu_item(ui, &palette, None, &gettext(locale, "Song title")) {
                         app.actions.push(Action::CopyText(track.name.clone()));
                     }
@@ -1513,9 +1706,23 @@ pub fn context_menu_items(
 ) {
     let palette = app.palette;
     let locale = app.locale;
-    ui.set_min_width(200.0);
-    ui.set_max_width(300.0);
+    menu_width(ui, 200.0, 300.0);
     let kind = util::uri_kind(uri).unwrap_or("");
+    let (fallback, kind_name) = match kind {
+        "album" => (Icon::Disc, gettext(locale, "Album")),
+        "artist" => (Icon::User, gettext(locale, "Artist")),
+        "show" => (Icon::Mic, gettext(locale, "Podcast")),
+        _ => (Icon::Music, gettext(locale, "Playlist")),
+    };
+    let cover_url = app.cover_of(uri);
+    sheet_header(
+        ui,
+        &palette,
+        cover_url.as_deref(),
+        fallback,
+        name,
+        &kind_name,
+    );
     if menu_item(ui, &palette, Some(Icon::Play), &gettext(locale, "Play")) {
         app.actions.push(Action::PlayContext {
             uri: uri.to_string(),
@@ -1799,7 +2006,7 @@ fn track_row_contents(
         theme::ROW_HEIGHT
     };
     let width = ui.available_width();
-    let (rect, response) = ui.allocate_exact_size(vec2(width, row_height), Sense::click_and_drag());
+    let (rect, response) = ui.allocate_exact_size(vec2(width, row_height), row_sense(ui));
     let rect = rect.translate(vec2(0.0, row.shift));
     let unavailable = !app.row_playable(row.item);
     response.widget_info(|| {
@@ -2351,6 +2558,7 @@ fn track_row_contents(
         egui::Popup::menu(&more)
             .id(menu_id)
             .frame(menu_frame(&palette))
+            .phone_sheet(&palette)
             .show(|ui| {
                 item_menu_at(
                     ui,
@@ -2413,6 +2621,7 @@ fn track_row_contents(
     }
     egui::Popup::context_menu(&response)
         .frame(menu_frame(&palette))
+        .phone_sheet(&palette)
         .show(|ui| {
             // Right-clicking one of several picked rows acts on all of
             // them; on anything else it is the ordinary single-song menu,
@@ -3101,17 +3310,18 @@ pub fn linked_shelf(
 fn shelf_cards(ui: &mut Ui, id: &str, add_contents: impl FnOnce(&mut Ui)) {
     let phone = super::phone::enabled();
     ui.add_space(if phone { 12.0 } else { 4.0 });
-    crate::autoscroll::show(
-        ui,
-        egui::ScrollArea::horizontal().id_salt(id),
-        egui::Vec2b::new(true, false),
-        |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = if phone { 16.0 } else { CARD_GAP / 2.0 };
-                add_contents(ui);
-            });
-        },
-    );
+    let cards = |ui: &mut Ui| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = if phone { 16.0 } else { CARD_GAP / 2.0 };
+            add_contents(ui);
+        });
+    };
+    let area = egui::ScrollArea::horizontal().id_salt(id);
+    if phone || ui.input(|input| input.has_touch_screen()) {
+        super::touch::horizontal(ui, id, area, true, cards);
+    } else {
+        crate::autoscroll::show(ui, area, egui::Vec2b::new(true, false), cards);
+    }
     ui.add_space(12.0);
 }
 
@@ -3542,14 +3752,20 @@ pub fn chip_row(
     let row = ui
         .scope(|ui| {
             ui.style_mut().always_scroll_the_only_direction = true;
-            egui::ScrollArea::horizontal()
-                .id_salt(id)
-                .animated(false)
-                .auto_shrink([false, true])
-                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
-                .show(ui, |ui| {
+            let touch = super::phone::enabled() || ui.input(|input| input.has_touch_screen());
+            super::touch::horizontal(
+                ui,
+                id,
+                egui::ScrollArea::horizontal()
+                    .id_salt(id)
+                    .animated(false)
+                    .auto_shrink([false, true])
+                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden),
+                touch,
+                |ui| {
                     ui.horizontal(add_contents);
-                })
+                },
+            )
         })
         .inner;
     let rect = row.inner_rect;

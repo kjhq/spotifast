@@ -3,6 +3,7 @@
 //! a full-screen Now Playing that scrolls down into the lyrics. The pages
 //! themselves are the desktop's, under a slimmer top bar.
 
+use super::widgets::PhoneSheet as _;
 use std::sync::OnceLock;
 
 use egui::{Align2, Color32, CornerRadius, Frame, Id, Margin, Rect, Sense, UiBuilder, pos2, vec2};
@@ -31,10 +32,28 @@ const TOP_BAR_HEIGHT: f32 = 48.0;
 /// Whether the window is a phone's: always on Android, and on a computer
 /// when `SPOTIFAST_PHONE` is set, to try the layout without a phone.
 pub(crate) fn enabled() -> bool {
+    #[cfg(test)]
+    if TEST_PHONE.with(std::cell::Cell::get) {
+        return true;
+    }
     static PHONE: OnceLock<bool> = OnceLock::new();
     *PHONE.get_or_init(|| {
         cfg!(target_os = "android") || std::env::var_os("SPOTIFAST_PHONE").is_some()
     })
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A test's own phone switch: each test runs on its own thread, so
+    /// phone tests take the phone's paths while the others keep the
+    /// computer's.
+    static TEST_PHONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Makes this test thread lay out the phone's way.
+#[cfg(test)]
+pub(crate) fn force_for_test(on: bool) {
+    TEST_PHONE.with(|phone| phone.set(on));
 }
 
 /// What the tabs and the mini player take from the bottom of the screen,
@@ -51,7 +70,21 @@ pub(crate) fn bottom_height(app: &App) -> f32 {
     TABS_HEIGHT + mini
 }
 
+/// The screen the phone layout fills, for sheets that open from its foot.
+pub(crate) fn screen(ctx: &egui::Context) -> Rect {
+    ctx.data(|data| data.get_temp::<Rect>(screen_id()))
+        .unwrap_or_else(|| ctx.content_rect())
+}
+
+fn screen_id() -> Id {
+    Id::new("phone-screen")
+}
+
 pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
+    super::touch::update(ui.ctx());
+    let screen = ui.max_rect();
+    ui.ctx()
+        .data_mut(|data| data.insert_temp(screen_id(), screen));
     let now = app.now_playing();
     if app.phone_player_open {
         if let Some(now) = &now {
@@ -64,7 +97,6 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
         }
         app.actions.push(Action::SetPhonePlayer(false));
     }
-    let screen = ui.max_rect();
     super::page_panel(app, ui, true);
     bottom_bar(app, ui.ctx(), screen, now.as_ref());
 }
@@ -103,13 +135,18 @@ fn bottom_bar(app: &mut App, ctx: &egui::Context, screen: Rect, now: Option<&Now
     egui::Area::new(Id::new("phone-bottom-fade"))
         .order(egui::Order::Middle)
         .fixed_pos(lead.min)
+        .constrain(false)
         .interactable(false)
         .show(ctx, |ui| {
             widgets::paint_vertical_gradient(ui, lead, shade(0.0), shade(0.6));
         });
+    // Pinned where it is drawn: egui otherwise keeps an area on screen by
+    // the size it remembers, and a first frame laid out tall left the bar's
+    // box reaching halfway up the page, where it swallowed every swipe.
     egui::Area::new(Id::new("phone-bottom-bar"))
         .order(egui::Order::Middle)
         .fixed_pos(pos2(screen.left(), top))
+        .constrain(false)
         .show(ctx, |ui| {
             let bar = Rect::from_min_max(pos2(screen.left(), top), screen.max);
             ui.expand_to_include_rect(bar);
@@ -702,6 +739,7 @@ fn player_header(app: &mut App, ui: &mut egui::Ui) {
         egui::Popup::menu(&response)
             .id(Id::new("phone-player-menu"))
             .frame(widgets::menu_frame(&palette))
+            .phone_sheet(&palette)
             .show(|ui| widgets::item_menu(ui, app, &item, None, None));
     }
     let Some(from) = app.playing_from() else {
@@ -1188,6 +1226,345 @@ mod tests {
         }
     }
 
+    /// Where each line of text was drawn, by its words, so two frames can be
+    /// compared for movement whatever scroll area holds them.
+    fn text_positions(output: &egui::FullOutput) -> std::collections::HashMap<String, egui::Pos2> {
+        let mut seen = std::collections::HashMap::new();
+        for clipped in &output.shapes {
+            let mut stack = vec![&clipped.shape];
+            while let Some(shape) = stack.pop() {
+                match shape {
+                    egui::Shape::Text(text) => {
+                        let words = text.galley.text().to_owned();
+                        if !words.trim().is_empty() {
+                            seen.entry(words).or_insert(text.pos);
+                        }
+                    }
+                    egui::Shape::Vec(shapes) => stack.extend(shapes.iter()),
+                    _ => {}
+                }
+            }
+        }
+        seen
+    }
+
+    /// Runs one frame of the phone on a 412 by 880 screen.
+    fn frame(app: &mut App, ctx: &egui::Context, events: Vec<egui::Event>) -> egui::FullOutput {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(412.0, 880.0))),
+                events,
+                ..Default::default()
+            },
+            |ui| show(app, ui),
+        );
+        output.textures_delta.clear();
+        output
+    }
+
+    /// A finger put down at `from`, moved up by `distance` over several
+    /// frames and lifted, with the touch and pointer events Android's
+    /// winit sends for it.
+    fn swipe(app: &mut App, ctx: &egui::Context, from: egui::Pos2, distance: f32) {
+        drag(app, ctx, from, vec2(0.0, -distance));
+    }
+
+    /// A finger put down at `from`, moved by `by` over eight frames and
+    /// lifted.
+    fn drag(app: &mut App, ctx: &egui::Context, from: egui::Pos2, by: egui::Vec2) {
+        let touch = |phase, pos| egui::Event::Touch {
+            device_id: egui::TouchDeviceId(1),
+            id: egui::TouchId(0),
+            phase,
+            pos,
+            force: None,
+        };
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(
+            app,
+            ctx,
+            vec![
+                touch(egui::TouchPhase::Start, from),
+                egui::Event::PointerMoved(from),
+                button(from, true),
+            ],
+        );
+        let steps = 8;
+        let mut at = from;
+        for step in 1..=steps {
+            at = from + by * step as f32 / steps as f32;
+            frame(
+                app,
+                ctx,
+                vec![
+                    touch(egui::TouchPhase::Move, at),
+                    egui::Event::PointerMoved(at),
+                ],
+            );
+        }
+        frame(
+            app,
+            ctx,
+            vec![
+                touch(egui::TouchPhase::End, at),
+                button(at, false),
+                egui::Event::PointerGone,
+            ],
+        );
+    }
+
+    /// A sideways swipe on a shelf moves the shelf's cards and leaves the
+    /// page where it was; the up-and-down test below covers the other way.
+    /// Also after the page has scrolled: a shelf once kept the box it had
+    /// on the first screen and missed every finger once the page moved.
+    #[cfg(feature = "demo")]
+    #[test]
+    fn a_sideways_swipe_moves_a_shelf_and_not_the_page() {
+        for scrolled in [0.0, 100.0] {
+            let (mut app, ctx, root) = demo_phone(&format!("phone-shelf-swipe-{scrolled}"));
+            for _ in 0..3 {
+                frame(&mut app, &ctx, Vec::new());
+            }
+            if scrolled > 0.0 {
+                swipe(&mut app, &ctx, egui::pos2(206.0, 600.0), scrolled);
+                // Lets the fling come to rest.
+                for _ in 0..240 {
+                    frame(&mut app, &ctx, Vec::new());
+                }
+            }
+            let before = text_positions(&frame(&mut app, &ctx, Vec::new()));
+            // A shelf: a line of titles whose last card starts near the
+            // screen's right edge, as cards cut off there do (shortcut
+            // tiles and a track's duration stop well inside it).
+            let mut rows: std::collections::HashMap<i32, (usize, f32)> =
+                std::collections::HashMap::new();
+            for at in before.values() {
+                let row = rows.entry(at.y.round() as i32).or_default();
+                row.0 += 1;
+                row.1 = row.1.max(at.x);
+            }
+            let shelf_y = rows
+                .iter()
+                .filter(|(y, (count, right))| {
+                    *count >= 2 && *right > 350.0 && **y > 200 && **y < 760
+                })
+                .map(|(y, _)| *y)
+                .max()
+                .unwrap_or_else(|| panic!("a shelf of cards on Home: {before:?}"))
+                as f32;
+            // Mostly sideways, a little down, as a thumb goes.
+            drag(
+                &mut app,
+                &ctx,
+                egui::pos2(300.0, shelf_y - 40.0),
+                vec2(-200.0, 24.0),
+            );
+            let after = text_positions(&frame(&mut app, &ctx, Vec::new()));
+            let page_moved = before
+                .iter()
+                .filter(|(words, at)| {
+                    after
+                        .get(*words)
+                        .is_some_and(|now| (now.y - at.y).abs() > 6.0)
+                })
+                .count();
+            assert_eq!(
+                page_moved, 0,
+                "the page moved under a sideways swipe (scrolled {scrolled})"
+            );
+            // Every title on the shelf's line went left, or off the screen.
+            let shelf: Vec<_> = before
+                .iter()
+                .filter(|(_, at)| (at.y.round() - shelf_y).abs() < 1.0)
+                .collect();
+            assert!(shelf.len() >= 2, "{shelf:?}");
+            let stayed: Vec<_> = shelf
+                .iter()
+                .filter(|(words, at)| after.get(*words).is_some_and(|now| now.x > at.x - 20.0))
+                .map(|(words, _)| words.as_str())
+                .collect();
+            assert!(
+                stayed.is_empty(),
+                "the shelf did not move (scrolled {scrolled}): {stayed:?}"
+            );
+            assert!(
+                app.actions
+                    .iter()
+                    .all(|action| !matches!(action, Action::Open(_)))
+            );
+            let _ = std::fs::remove_dir_all(root);
+        }
+    }
+
+    /// A finger held on a card opens its menu as a sheet across the foot
+    /// of the screen, as Spotify's app does; a tap above the sheet closes
+    /// it and opens nothing under it.
+    #[cfg(feature = "demo")]
+    #[test]
+    fn a_long_press_opens_a_sheet_that_a_tap_beside_closes() {
+        let (mut app, ctx, root) = demo_phone("phone-sheet");
+        for _ in 0..3 {
+            frame(&mut app, &ctx, Vec::new());
+        }
+        let before = text_positions(&frame(&mut app, &ctx, Vec::new()));
+        let at = before["Late night focus"];
+        let touch = |phase| egui::Event::Touch {
+            device_id: egui::TouchDeviceId(1),
+            id: egui::TouchId(0),
+            phase,
+            pos: at,
+            force: None,
+        };
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(
+            &mut app,
+            &ctx,
+            vec![
+                touch(egui::TouchPhase::Start),
+                egui::Event::PointerMoved(at),
+                button(true),
+            ],
+        );
+        // Held a second and more, at sixty frames a second.
+        for _ in 0..70 {
+            frame(&mut app, &ctx, Vec::new());
+        }
+        frame(
+            &mut app,
+            &ctx,
+            vec![
+                touch(egui::TouchPhase::End),
+                button(false),
+                egui::Event::PointerGone,
+            ],
+        );
+        for _ in 0..2 {
+            frame(&mut app, &ctx, Vec::new());
+        }
+        let open = text_positions(&frame(&mut app, &ctx, Vec::new()));
+        let shuffle = open
+            .get("Shuffle play")
+            .unwrap_or_else(|| panic!("no menu after a long press: {open:?}"));
+        assert!(
+            shuffle.y > 440.0,
+            "the menu is not at the foot: {shuffle:?}"
+        );
+        assert!(
+            shuffle.x < 80.0,
+            "the menu does not span the screen: {shuffle:?}"
+        );
+        assert!(
+            app.actions
+                .iter()
+                .all(|action| !matches!(action, Action::Open(_))),
+            "the long press also opened the card: {:?}",
+            app.actions
+        );
+        // A tap on a shortcut tile above the sheet only closes it.
+        let tile = before["Sapien"];
+        tap(&mut app, &ctx, tile);
+        let closed = text_positions(&frame(&mut app, &ctx, Vec::new()));
+        assert!(!closed.contains_key("Shuffle play"), "the menu stayed open");
+        assert!(
+            app.actions
+                .iter()
+                .all(|action| !matches!(action, Action::Open(_))),
+            "a tap beside the menu opened what was under it: {:?}",
+            app.actions
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// The bug that shipped: a finger swiping up the phone's pages moved
+    /// nothing, because rows took the drag for drag and drop. Every page
+    /// with more than a screenful must move under a swipe, from wherever
+    /// the finger lands, and a swipe must not count as a tap on a row.
+    #[cfg(feature = "demo")]
+    #[test]
+    fn every_long_phone_page_scrolls_under_a_finger() {
+        // Home first: the page the app opens on, where the first swipe
+        // after launch must already work.
+        let pages = [
+            Page::Home,
+            Page::Library,
+            Page::Search,
+            Page::LikedSongs,
+            Page::TopSongs,
+            Page::Playlist("pl1".into()),
+            Page::Album("alb0".into()),
+            Page::Artist("art0".into()),
+            Page::Show("sh0".into()),
+            Page::Settings,
+        ];
+        let (mut app, ctx, root) = demo_phone("phone-swipe");
+        let mut stuck = Vec::new();
+        for page in pages {
+            // Each page from its top, with a fresh touch history.
+            app.open(page.clone());
+            for action in std::mem::take(&mut app.actions) {
+                app.apply(action, &ctx);
+            }
+            for _ in 0..3 {
+                frame(&mut app, &ctx, Vec::new());
+            }
+            // Down the middle of the page and down its left edge, where
+            // rows and cards start.
+            for x in [206.0, 40.0] {
+                let before = text_positions(&frame(&mut app, &ctx, Vec::new()));
+                swipe(&mut app, &ctx, egui::pos2(x, 600.0), 240.0);
+                let after = text_positions(&frame(&mut app, &ctx, Vec::new()));
+                let moved = before
+                    .iter()
+                    .filter(|(words, at)| {
+                        after
+                            .get(*words)
+                            .is_some_and(|now| (now.y - at.y).abs() > 20.0)
+                    })
+                    .count();
+                let tapped: Vec<_> = app
+                    .actions
+                    .iter()
+                    .filter(|action| {
+                        matches!(
+                            action,
+                            Action::Open(_)
+                                | Action::PlayContext { .. }
+                                | Action::PlayFromRow { .. }
+                                | Action::PlayUris { .. }
+                                | Action::PlayEpisode { .. }
+                        )
+                    })
+                    .map(|action| format!("{action:?}"))
+                    .collect();
+                if moved == 0 || !tapped.is_empty() {
+                    stuck.push(format!(
+                        "{page:?} at x {x}: {moved} lines moved, taps {tapped:?}"
+                    ));
+                }
+                app.actions.clear();
+                // Back up for the next swipe.
+                swipe(&mut app, &ctx, egui::pos2(x, 300.0), -240.0);
+                app.actions.clear();
+            }
+        }
+        let _ = std::fs::remove_dir_all(root);
+        assert!(
+            stuck.is_empty(),
+            "pages a finger could not scroll:\n{}",
+            stuck.join("\n")
+        );
+    }
+
     #[cfg(feature = "demo")]
     #[test]
     fn a_category_tile_searches_that_categorys_playlists() {
@@ -1369,6 +1746,7 @@ mod tests {
     /// the returned folder.
     #[cfg(feature = "demo")]
     fn demo_phone(name: &str) -> (App, egui::Context, std::path::PathBuf) {
+        force_for_test(true);
         let root = std::env::temp_dir().join(format!("spotifast-{name}-{}", std::process::id()));
         let mut app = App::new(
             &crate::backend::Waker::default(),
@@ -1388,6 +1766,12 @@ mod tests {
         crate::demo::populate(&mut app);
         let ctx = egui::Context::default();
         app.attach(&ctx);
+        // As Android's input hook does on the first frame.
+        let mut input = egui::RawInput::default();
+        super::super::touch::prime(&mut input, &mut false);
+        ctx.run_ui(input, |ui| show(&mut app, ui))
+            .textures_delta
+            .clear();
         (app, ctx, root)
     }
 

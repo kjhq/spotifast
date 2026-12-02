@@ -1975,6 +1975,42 @@ impl App {
             .clone()
     }
 
+    /// A small cover for `uri` from what the library holds, for the header
+    /// of its menu.
+    pub fn cover_of(&self, uri: &str) -> Option<String> {
+        use crate::api::models::pick_image;
+        let library = &self.library;
+        let found = if let Loadable::Loaded(playlists) = &library.playlists
+            && let Some(playlist) = playlists.iter().find(|playlist| playlist.uri == uri)
+        {
+            pick_image(&playlist.images, 64)
+        } else if let Some(saved) = library
+            .albums
+            .items
+            .iter()
+            .find(|saved| saved.album.uri == uri)
+        {
+            pick_image(&saved.album.images, 64)
+        } else if let Some(artist) = library
+            .artists
+            .items
+            .iter()
+            .find(|artist| artist.uri == uri)
+        {
+            pick_image(&artist.images, 64)
+        } else if let Some(saved) = library
+            .shows
+            .items
+            .iter()
+            .find(|saved| saved.show.uri == uri)
+        {
+            pick_image(&saved.show.images, 64)
+        } else {
+            None
+        };
+        found.map(str::to_string)
+    }
+
     pub fn is_saved(&self, uri: &str) -> Option<bool> {
         let exact = self.saved.get(uri).copied();
         if exact == Some(true)

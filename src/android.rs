@@ -45,19 +45,33 @@ fn use_system_certificates() {
 
 fn run(android: AndroidApp) -> eframe::Result<()> {
     let dirs = dirs(&android);
+    // A test build (the `demo` feature) opens on the sample data when a
+    // `demo` file sits in the app's private storage, so an emulator can walk
+    // every screen without an account:
+    // `adb shell run-as dev.kjhq.spotifast touch files/demo`.
+    #[cfg(feature = "demo")]
+    let demo = android
+        .internal_data_path()
+        .is_some_and(|base| base.join("demo").exists());
+    #[cfg(not(feature = "demo"))]
+    let demo = false;
     if let Err(error) = dirs.ensure() {
         log::warn!("unable to create the application directories: {error}");
     }
     let waker = backend::Waker::default();
     let settings = settings::Settings::load(&dirs.settings_file());
     let options = app::AppOptions {
-        restore_sign_in: true,
+        restore_sign_in: !demo,
         media_controls: false,
         tray: false,
         autostart: false,
     };
     let mut app = app::App::new(&waker, dirs, settings, options);
     app.load_custom_themes(&waker);
+    #[cfg(feature = "demo")]
+    if demo {
+        crate::demo::populate(&mut app);
+    }
     let keyboard = android.clone();
     let native = eframe::NativeOptions {
         android_app: Some(android),
@@ -76,6 +90,7 @@ fn run(android: AndroidApp) -> eframe::Result<()> {
                 keyboard_for: None,
                 password: false,
                 reset: None,
+                touch_primed: false,
             }))
         }),
     )
@@ -136,6 +151,8 @@ struct Phone {
     /// The last reset of the keyboard's buffer, until a read shows it has
     /// landed, so the field before's text never reaches the next.
     reset: Option<crate::android_ime::PendingReset>,
+    /// Whether egui has been told this screen is a touch screen.
+    touch_primed: bool,
 }
 
 impl Phone {
@@ -215,6 +232,7 @@ impl eframe::App for Phone {
     }
 
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        crate::ui::touch::prime(raw_input, &mut self.touch_primed);
         self.read_keyboard(ctx, raw_input);
     }
 

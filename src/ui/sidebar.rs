@@ -1,5 +1,6 @@
 //! The left panel: navigation and Your Library.
 
+use super::widgets::PhoneSheet as _;
 use egui::{Align, CornerRadius, Frame, Layout, Margin, Rect, Sense, Vec2, pos2, vec2};
 
 use crate::api::models::pick_image;
@@ -408,6 +409,7 @@ fn sort_menu(app: &mut App, ui: &mut egui::Ui, shelf: Filter, selected: LibraryS
     };
     egui::Popup::menu(&response)
         .frame(super::widgets::menu_frame(&app.palette))
+        .phone_sheet(&app.palette)
         .show(|ui| {
             let width = labels
                 .iter()
@@ -1250,10 +1252,15 @@ fn contents(app: &mut App, ui: &mut egui::Ui, grid_art: Option<Rect>, phone: boo
     };
     // The phone's chips scroll in one row, as Spotify's do.
     if phone {
-        egui::ScrollArea::horizontal()
-            .id_salt("library-chips")
-            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
-            .show(ui, |ui| ui.horizontal(chips));
+        super::touch::horizontal(
+            ui,
+            "library-chips",
+            egui::ScrollArea::horizontal()
+                .id_salt("library-chips")
+                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden),
+            true,
+            |ui| ui.horizontal(chips),
+        );
     } else {
         ui.horizontal_wrapped(chips);
     }
@@ -1471,9 +1478,16 @@ fn contents(app: &mut App, ui: &mut egui::Ui, grid_art: Option<Rect>, phone: boo
 
     crate::autoscroll::show(
         ui,
-        egui::ScrollArea::vertical()
-            .id_salt("sidebar-list")
-            .auto_shrink([false, false]),
+        {
+            let area = egui::ScrollArea::vertical()
+                .id_salt("sidebar-list")
+                .auto_shrink([false, false]);
+            if super::phone::enabled() || ui.input(|input| input.has_touch_screen()) {
+                area.scroll_source(super::touch::vertical_source(ui.ctx()))
+            } else {
+                area
+            }
+        },
         egui::Vec2b::new(false, true),
         |ui| {
             if egui::DragAndDrop::has_payload_of_type::<DragTrack>(ui.ctx())
@@ -1574,7 +1588,7 @@ fn contents(app: &mut App, ui: &mut egui::Ui, grid_art: Option<Rect>, phone: boo
                     entry.liked,
                     entry.folder.as_ref().map(|(id, _, _)| id),
                 ));
-                let response = ui.interact(rect, id, Sense::click_and_drag());
+                let response = ui.interact(rect, id, super::widgets::row_sense(ui));
                 response.widget_info(|| {
                     egui::WidgetInfo::selected(
                         egui::WidgetType::Button,
@@ -1951,7 +1965,7 @@ fn library_grid(
                     let droppable = entry.liked || entry.editable;
                     let (rect, response) = ui.allocate_exact_size(
                         vec2(layout.card_width, layout.card_height),
-                        Sense::click_and_drag(),
+                        super::widgets::row_sense(ui),
                     );
                     response.widget_info(|| {
                         egui::WidgetInfo::selected(
@@ -2130,6 +2144,7 @@ fn entry_menu(app: &mut App, response: &egui::Response, entry: &Entry, custom_or
             });
         egui::Popup::context_menu(response)
             .frame(super::widgets::menu_frame(&app.palette))
+            .phone_sheet(&app.palette)
             .show(|ui| {
                 super::widgets::context_menu_items(
                     ui,
@@ -2156,6 +2171,7 @@ fn entry_menu(app: &mut App, response: &egui::Response, entry: &Entry, custom_or
     } else if entry.liked {
         egui::Popup::context_menu(response)
             .frame(super::widgets::menu_frame(&app.palette))
+            .phone_sheet(&app.palette)
             .show(|ui| {
                 // The same width as every other menu; without it the menu
                 // stretches as wide as the window.

@@ -1,0 +1,301 @@
+# /// script
+# requires-python = ">=3.11"
+# dependencies = ["pillow"]
+# ///
+"""Crawls Spotifast on an Android emulator with real finger gestures and
+reports what looks broken, so a phone build is not shipped untried.
+
+It drives the device through agent-device (the T3 Device panel's CLI, given
+by `--agent-device` or `$AGENT_DEVICE`) and reads only logs over adb. For each
+tab it:
+
+- swipes up from several places and checks the page moved (a stuck page is
+  how the first phone build shipped);
+- swipes sideways across each band of the screen and checks the page did
+  not move up or down under it (a shelf may move, the page may not);
+- taps a grid of points, checks the screen answered, presses back and
+  checks it came back to the tab;
+- after every step, checks the app is still running and its log has no
+  panic or crash.
+
+It writes `report.md`, every screenshot and a contact sheet to `--out`.
+Exit code 1 when anything was flagged.
+
+Start the app on demo data first, so no Spotify sign-in is needed:
+
+    adb -s emulator-5554 shell run-as dev.kjhq.spotifast touch files/demo
+    uv run android/crawl.py --out ~/.cache/spotifast-dev/crawl
+
+It refuses a serial that is not an emulator unless `--allow-device`.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import subprocess
+import sys
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from PIL import Image, ImageChops, ImageDraw
+
+PACKAGE = "dev.kjhq.spotifast"
+
+
+@dataclass
+class Crawl:
+    agent_device: str
+    serial: str
+    out: Path
+    width: int = 0
+    height: int = 0
+    shots: list[tuple[str, Path]] = field(default_factory=list)
+    flags: list[str] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)
+    count: int = 0
+
+    # Device ---------------------------------------------------------------
+
+    def ad(self, *args: str, check: bool = True) -> str:
+        run = subprocess.run(
+            [self.agent_device, *args], capture_output=True, text=True, timeout=120
+        )
+        if check and run.returncode != 0:
+            raise RuntimeError(f"agent-device {' '.join(args)}: {run.stderr or run.stdout}")
+        return run.stdout
+
+    def adb(self, *args: str) -> str:
+        return subprocess.run(
+            ["adb", "-s", self.serial, *args], capture_output=True, text=True, timeout=60
+        ).stdout
+
+    def shot(self, name: str) -> Image.Image:
+        self.count += 1
+        path = self.out / f"{self.count:03d}-{name}.png"
+        self.ad("screenshot", str(path))
+        self.shots.append((name, path))
+        image = Image.open(path).convert("RGB")
+        self.width, self.height = image.size
+        return image
+
+    def pan(self, x: float, y: float, dx: float, dy: float, ms: int = 350) -> None:
+        """Fractions of the screen, as a finger moves."""
+        w, h = self.width, self.height
+        self.ad("gesture", "pan", *(str(round(v)) for v in (x * w, y * h, dx * w, dy * h)), str(ms))
+
+    def tap(self, x: float, y: float) -> None:
+        self.ad("press", str(round(x * self.width)), str(round(y * self.height)))
+
+    def back(self) -> None:
+        self.ad("back", "--system")
+
+    def settle(self, seconds: float = 1.6) -> None:
+        # Lets flings, page loads and animations finish before a picture.
+        time.sleep(seconds)
+
+    def healthy(self, step: str) -> bool:
+        pid = self.adb("shell", "pidof", PACKAGE).strip()
+        log = self.adb("logcat", "-d", "-v", "brief")
+        bad = [
+            line
+            for line in log.splitlines()
+            if PACKAGE in line
+            and any(word in line for word in ("FATAL", "ANR in", "has died"))
+            or "panic" in line.lower()
+            and ("spotifast" in line.lower() or "Rust" in line)
+        ]
+        self.adb("logcat", "-c")
+        if bad:
+            self.flags.append(f"**{step}**: crash in the log:\n\n```\n" + "\n".join(bad[-8:]) + "\n```")
+        if not pid:
+            self.flags.append(f"**{step}**: the app is not running any more.")
+            return False
+        return not bad
+
+    def relaunch(self) -> None:
+        self.ad("open", PACKAGE, "--relaunch")
+        self.settle(2.5)
+
+    # Comparing ---------------------------------------------------------------
+
+    def changed(self, a: Image.Image, b: Image.Image, top: float, bottom: float) -> float:
+        """Share of pixels that changed clearly between two pictures, within
+        a band of the screen given as fractions of its height."""
+        if bottom - top < 0.02:
+            return 0.0
+        box = (0, round(top * self.height), self.width, round(bottom * self.height))
+        diff = ImageChops.difference(a.crop(box), b.crop(box)).convert("L")
+        diff = diff.resize((diff.width // 4, diff.height // 4))
+        counts = diff.histogram()
+        return sum(counts[41:]) / max(sum(counts), 1)
+
+    # Checks ----------------------------------------------------------------
+
+    def tab(self, name: str, x: float) -> Image.Image:
+        self.tap(x, TAB_Y)
+        self.settle(0.8)
+        # Back to the top of the tab's page.
+        for _ in range(2):
+            self.pan(0.5, 0.3, 0, 0.5, 200)
+        self.settle()
+        return self.shot(f"{name}-top")
+
+    def check_vertical(self, name: str, x_tab: float) -> None:
+        for x in (0.15, 0.5, 0.85):
+            before = self.tab(name, x_tab)
+            self.pan(x, 0.62, 0, -0.3)
+            self.settle()
+            after = self.shot(f"{name}-up-from-x{int(x * 100)}")
+            moved = self.changed(before, after, CONTENT_TOP, CONTENT_BOTTOM)
+            if moved < 0.05:
+                self.flags.append(
+                    f"**{name}**: a swipe up from x={x:.0%} moved nothing "
+                    f"({moved:.1%} of the page changed)."
+                )
+            else:
+                self.notes.append(f"{name}: swipe up from x={x:.0%} moved the page ({moved:.0%} changed).")
+            self.healthy(f"{name} swipe up")
+
+    def check_sideways(self, name: str, x_tab: float) -> None:
+        before = self.tab(name, x_tab)
+        for y in (0.25, 0.35, 0.45, 0.55, 0.65):
+            self.pan(0.8, y, -0.45, 0.0, 300)
+            self.settle()
+            after = self.shot(f"{name}-sideways-y{int(y * 100)}")
+            band = self.changed(before, after, y - 0.1, y + 0.1)
+            # Outside the band the page must not move under a sideways swipe.
+            above = self.changed(before, after, CONTENT_TOP, max(CONTENT_TOP, y - 0.16))
+            below = self.changed(before, after, min(CONTENT_BOTTOM, y + 0.16), CONTENT_BOTTOM)
+            outside = max(above, below)
+            if outside > 0.25 and band > 0.05:
+                self.flags.append(
+                    f"**{name}**: a sideways swipe at y={y:.0%} moved the page up or down "
+                    f"({outside:.0%} changed outside the swiped band)."
+                )
+            else:
+                what = "moved a shelf" if band > 0.05 else "moved nothing"
+                self.notes.append(f"{name}: sideways swipe at y={y:.0%} {what} ({band:.0%} of the band).")
+            self.healthy(f"{name} sideways")
+            before = after
+
+    def check_taps(self, name: str, x_tab: float) -> None:
+        for y in (0.2, 0.35, 0.5, 0.65):
+            for x in (0.25, 0.75):
+                start = self.tab(name, x_tab)
+                self.tap(x, y)
+                self.settle()
+                opened = self.shot(f"{name}-tap-{int(x * 100)}-{int(y * 100)}")
+                answered = self.changed(start, opened, 0.0, 1.0)
+                if not self.healthy(f"{name} tap ({x:.0%}, {y:.0%})"):
+                    self.relaunch()
+                    continue
+                if answered < 0.02:
+                    self.notes.append(f"{name}: tap at ({x:.0%}, {y:.0%}) changed nothing.")
+                    continue
+                # A tap opened something: back must return to the tab.
+                self.back()
+                self.settle()
+                returned = self.shot(f"{name}-tap-{int(x * 100)}-{int(y * 100)}-back")
+                if not self.healthy(f"{name} back"):
+                    self.relaunch()
+                    continue
+                left = self.changed(start, returned, CONTENT_TOP, CONTENT_BOTTOM)
+                if PACKAGE not in self.adb("shell", "dumpsys", "window", "displays").split("mCurrentFocus")[-1][:200]:
+                    self.flags.append(
+                        f"**{name}**: back after a tap at ({x:.0%}, {y:.0%}) left the app."
+                    )
+                    self.relaunch()
+                elif left > 0.3:
+                    self.notes.append(
+                        f"{name}: back after a tap at ({x:.0%}, {y:.0%}) did not return to the tab "
+                        f"({left:.0%} differs); may be a sheet or a scrolled page."
+                    )
+
+    # Report ------------------------------------------------------------------
+
+    def contact_sheet(self) -> Path:
+        thumb_w, thumb_h, label = 180, 400, 28
+        columns = 8
+        rows = (len(self.shots) + columns - 1) // columns
+        sheet = Image.new("RGB", (columns * thumb_w, rows * (thumb_h + label)), "white")
+        draw = ImageDraw.Draw(sheet)
+        for index, (name, path) in enumerate(self.shots):
+            x = (index % columns) * thumb_w
+            y = (index // columns) * (thumb_h + label)
+            sheet.paste(Image.open(path).convert("RGB").resize((thumb_w, thumb_h)), (x, y))
+            draw.text((x + 4, y + thumb_h + 6), name[:28], fill="black")
+        path = self.out / "contact-sheet.png"
+        sheet.save(path)
+        return path
+
+    def report(self) -> Path:
+        sheet = self.contact_sheet()
+        lines = [
+            "# Spotifast emulator crawl",
+            "",
+            f"Device `{self.serial}`, {time.strftime('%Y-%m-%d %H:%M')}, {len(self.shots)} screenshots.",
+            "",
+            f"## Flags ({len(self.flags)})",
+            "",
+            *(f"- {flag}" for flag in self.flags),
+            *([] if self.flags else ["None."]),
+            "",
+            "## Notes",
+            "",
+            *(f"- {note}" for note in self.notes),
+            "",
+            f"Contact sheet: `{sheet}`",
+        ]
+        path = self.out / "report.md"
+        path.write_text("\n".join(lines) + "\n")
+        return path
+
+
+# The tab bar's buttons and the band of the page between the top chips and
+# the mini player, as fractions of a 20:9 phone screen.
+TAB_Y = 0.935
+TABS = {"Home": 0.125, "Search": 0.375, "Library": 0.625}
+CONTENT_TOP = 0.14
+CONTENT_BOTTOM = 0.83
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("--agent-device", default=os.environ.get("AGENT_DEVICE"))
+    parser.add_argument("--serial", default="emulator-5554")
+    parser.add_argument("--out", type=Path, default=Path.home() / ".cache/spotifast-dev/crawl")
+    parser.add_argument("--allow-device", action="store_true", help="crawl a real phone too")
+    parser.add_argument(
+        "--checks", default="vertical,sideways,taps", help="comma list: vertical,sideways,taps"
+    )
+    parser.add_argument("--tabs", default=",".join(TABS), help="comma list of " + ",".join(TABS))
+    args = parser.parse_args()
+    if not args.agent_device:
+        parser.error("give --agent-device or set AGENT_DEVICE (T3's device_open prints it)")
+    if not args.serial.startswith("emulator-") and not args.allow_device:
+        parser.error(f"{args.serial} is not an emulator; pass --allow-device to crawl it")
+    run_out = args.out / time.strftime("%Y%m%d-%H%M%S")
+    run_out.mkdir(parents=True)
+    crawl = Crawl(args.agent_device, args.serial, run_out)
+    crawl.adb("logcat", "-c")
+    crawl.relaunch()
+    crawl.shot("launch")
+    crawl.healthy("launch")
+    checks = args.checks.split(",")
+    for name in args.tabs.split(","):
+        x = TABS[name]
+        if "vertical" in checks:
+            crawl.check_vertical(name, x)
+        if "sideways" in checks:
+            crawl.check_sideways(name, x)
+        if "taps" in checks:
+            crawl.check_taps(name, x)
+    path = crawl.report()
+    print(path.read_text())
+    return 1 if crawl.flags else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

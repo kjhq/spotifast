@@ -1,5 +1,6 @@
 //! Podcast pages and episode rows.
 
+use super::widgets::PhoneSheet as _;
 use std::sync::Arc;
 
 use egui::{CornerRadius, Layout, Rect, Sense, UiBuilder, Vec2, pos2, vec2};
@@ -261,6 +262,7 @@ fn show_actions(
         );
         egui::Popup::menu(&more)
             .frame(widgets::menu_frame(&palette))
+            .phone_sheet(&palette)
             .show(|ui| {
                 widgets::context_menu_items(ui, app, &show.uri, &show.name, None);
                 if app.network_reachable {
@@ -470,9 +472,11 @@ pub fn episode_row(
     let item = PlayableItem::Episode(episode.clone());
     egui::Popup::menu(&more)
         .frame(widgets::menu_frame(&palette))
+        .phone_sheet(&palette)
         .show(|ui| widgets::item_menu(ui, app, &item, None, None));
     egui::Popup::context_menu(&response)
         .frame(widgets::menu_frame(&palette))
+        .phone_sheet(&palette)
         .show(|ui| widgets::item_menu(ui, app, &item, None, None));
     if response.double_clicked() {
         app.actions.push(Action::PlayEpisode {

@@ -1,5 +1,6 @@
 //! The now-playing bar along the bottom of the window.
 
+use super::widgets::PhoneSheet as _;
 use egui::{Align, Color32, Frame, Layout, Margin, Rect, Sense, UiBuilder, Vec2, pos2, vec2};
 
 use crate::app::{App, NowPlaying};
@@ -461,7 +462,7 @@ fn now_playing_block(app: &mut App, ui: &mut egui::Ui, region: Rect, now: Option
     );
     let song = app.now_playing_item();
     let drag_sense = if song.is_some() {
-        Sense::click_and_drag()
+        super::widgets::row_sense(ui)
     } else {
         Sense::click()
     };
@@ -593,6 +594,7 @@ fn now_playing_block(app: &mut App, ui: &mut egui::Ui, region: Rect, now: Option
         for response in &responses {
             egui::Popup::context_menu(response)
                 .frame(super::widgets::menu_frame(&palette))
+                .phone_sheet(&palette)
                 .show(|ui| super::widgets::item_menu(ui, app, item, context.as_ref(), None));
         }
     }
@@ -678,6 +680,7 @@ pub(crate) fn playlist_checklist(
         .id(popup_id)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .frame(super::widgets::menu_frame(&palette))
+        .phone_sheet(&palette)
         .show(|ui| {
             let stored = ui.data(|data| data.get_temp::<String>(query_id));
             let fresh = stored.is_none();

@@ -1,5 +1,6 @@
 //! Navigation arrows, search, and the account menu above every page.
 
+use super::widgets::PhoneSheet as _;
 use std::sync::Arc;
 
 use egui::{Align, CornerRadius, Galley, Layout, Sense, Vec2, pos2, vec2};
@@ -652,6 +653,7 @@ pub(crate) fn account_button(app: &mut App, ui: &mut egui::Ui) {
     let response = response.on_hover_text(&name);
     egui::Popup::menu(&response)
         .frame(super::widgets::menu_frame(&palette))
+        .phone_sheet(&palette)
         .align(egui::RectAlign::BOTTOM_END)
         .show(|ui| {
             ui.set_width(200.0);
