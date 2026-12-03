@@ -482,7 +482,9 @@ fn mini_player(app: &mut App, ui: &mut egui::Ui, now: &NowPlaying, card: Rect) {
         4.0,
     );
     let text_left = cover.right() + 10.0;
-    let text_right = right - 2.0 + slide.max(0.0);
+    // The width the words have at rest, so they keep their cut while they
+    // slide.
+    let text_right = text_left + (right - 2.0 - (card.left() + 58.0)).max(0.0);
     let painter = ui.painter().with_clip_rect(
         Rect::from_min_max(
             pos2(text_left.max(card.left() + 4.0), card.top()),
@@ -490,7 +492,7 @@ fn mini_player(app: &mut App, ui: &mut egui::Ui, now: &NowPlaying, card: Rect) {
         )
         .intersect(ui.clip_rect()),
     );
-    crate::bidi::paint_line(
+    crate::bidi::paint_line_elided(
         &painter,
         text_left,
         text_right,
@@ -500,7 +502,7 @@ fn mini_player(app: &mut App, ui: &mut egui::Ui, now: &NowPlaying, card: Rect) {
         Color32::WHITE,
     );
     let subtitle = device_subtitle(app, now);
-    crate::bidi::paint_line(
+    crate::bidi::paint_line_elided(
         &painter,
         text_left,
         text_right,
@@ -939,9 +941,11 @@ fn sticky_bar(
         pos2(add.left() - 8.0, bar.bottom()),
     );
     let painter = ui.painter().with_clip_rect(text.intersect(ui.clip_rect()));
-    painter.text(
-        pos2(text.left(), bar.center().y - 10.0),
-        egui::Align2::LEFT_CENTER,
+    crate::bidi::paint_line_elided(
+        &painter,
+        text.left(),
+        text.right(),
+        bar.center().y - 10.0,
         &now.title,
         theme::regular(16.0),
         palette.text,
@@ -955,10 +959,12 @@ fn sticky_bar(
             .collect::<Vec<_>>()
             .join(", ")
     };
-    painter.text(
-        pos2(text.left(), bar.center().y + 11.0),
-        egui::Align2::LEFT_CENTER,
-        artists,
+    crate::bidi::paint_line_elided(
+        &painter,
+        text.left(),
+        text.right(),
+        bar.center().y + 11.0,
+        &artists,
         theme::regular(14.0),
         Color32::from_white_alpha(200),
     );

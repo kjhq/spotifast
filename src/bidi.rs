@@ -218,6 +218,37 @@ pub fn galley_pos(rect: Rect, galley: &Galley) -> Pos2 {
     }
 }
 
+/// Paints one line of text centred on `y` within `left..right`, cut with an
+/// ellipsis when it does not fit, at the right edge for right-to-left text.
+pub fn paint_line_elided(
+    painter: &Painter,
+    left: f32,
+    right: f32,
+    y: f32,
+    text: &str,
+    font: FontId,
+    color: Color32,
+) -> Rect {
+    let galley = layout(
+        painter,
+        text,
+        font,
+        color,
+        (right - left).max(1.0),
+        1,
+        Some(ELLIPSIS),
+    );
+    let size = galley.size();
+    let rect = Rect::from_min_max(pos2(left, y - size.y / 2.0), pos2(right, y + size.y / 2.0));
+    let at = galley_pos(rect, &galley);
+    let painted = match galley.job.halign {
+        Align::RIGHT => Rect::from_min_size(pos2(at.x - size.x, at.y), size),
+        _ => Rect::from_min_size(at, size),
+    };
+    painter.galley(at, galley, color);
+    painted
+}
+
 /// Paints one line of text centred on `y`, starting at `left`, or ending at
 /// `right` when it reads right to left. Returns the painted rect.
 pub fn paint_line(
@@ -610,6 +641,44 @@ mod tests {
     /// One unit of width per character, so a row's width is its length.
     fn by_character(piece: &str) -> f32 {
         piece.chars().count() as f32
+    }
+
+    /// A line too long for its room ends in an ellipsis inside the room;
+    /// one that fits is painted whole.
+    #[test]
+    fn an_elided_line_stays_in_its_room() {
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        ctx.run_ui(egui::RawInput::default(), |_| {})
+            .textures_delta
+            .clear();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let painter = ui.painter();
+            let font = FontId::proportional(12.0);
+            let long = "Playing on Kitchen speaker";
+            let cut = paint_line_elided(
+                painter,
+                10.0,
+                90.0,
+                20.0,
+                long,
+                font.clone(),
+                Color32::WHITE,
+            );
+            assert!(cut.left() >= 10.0 && cut.right() <= 90.5, "{cut:?}");
+            let whole = paint_line_elided(painter, 10.0, 400.0, 40.0, long, font, Color32::WHITE);
+            assert!(whole.width() > cut.width());
+        });
+        output.textures_delta.clear();
+        let elided: Vec<bool> = output
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) => Some(text.galley.elided),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(elided, [true, false]);
     }
 
     #[test]
