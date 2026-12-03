@@ -297,6 +297,16 @@ fn finish_entry_interaction(
     crate::autoscroll::row(ui, response);
 }
 
+/// The phone's round cross before the chips that clears the filter.
+fn clear_chip(ui: &mut egui::Ui, palette: &theme::Palette, label: &str) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(32.0, 32.0), egui::Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
+    ui.painter()
+        .circle_filled(rect.center(), 16.0, palette.surface_hover);
+    theme::paint_icon(ui, Icon::X, rect, 16.0, palette.text);
+    response
+}
+
 fn liked_entry(app: &App) -> Entry {
     let subtitle = match app.library.liked.total {
         Some(total) => app.locale.liked_song_count(total),
@@ -1136,6 +1146,13 @@ fn contents(app: &mut App, ui: &mut egui::Ui, grid_art: Option<Rect>, phone: boo
     let mut filter = ui
         .data(|data| data.get_temp::<Filter>(filter_id))
         .unwrap_or_default();
+    // The phone opens on everything at once, as Spotify does: no chip is
+    // chosen until a tap narrows the list to one kind.
+    let all_id = egui::Id::new("sidebar-filter-all");
+    let mut all = phone
+        && ui
+            .data(|data| data.get_temp::<bool>(all_id))
+            .unwrap_or(true);
     let show_search_id = egui::Id::new("sidebar-show-search");
     let mut show_search = ui
         .data(|data| data.get_temp::<bool>(show_search_id))
@@ -1244,23 +1261,28 @@ fn contents(app: &mut App, ui: &mut egui::Ui, grid_art: Option<Rect>, phone: boo
     }
     let chips = |ui: &mut egui::Ui| {
         ui.spacing_mut().item_spacing = vec2(if phone { 8.0 } else { 6.0 }, 6.0);
+        if phone && !all && clear_chip(ui, &palette, &gettext(locale, "Clear filter")).clicked() {
+            all = true;
+        }
         for (value, label) in [
             (Filter::Playlists, gettext(locale, "Playlists")),
             (Filter::Albums, gettext(locale, "Albums")),
             (Filter::Artists, gettext(locale, "Artists")),
             (Filter::Podcasts, gettext(locale, "Podcasts")),
         ] {
-            let on = filter == value;
+            let on = !all && filter == value;
             let response = if phone {
                 super::phone::chip(ui, &palette, &label, on)
             } else {
                 theme::soft_button(ui, &palette, None, &label, on)
             };
             if response.clicked() {
+                // A second tap on the chosen chip shows everything again.
+                all = phone && on;
                 filter = value;
             }
         }
-        if phone && filter == Filter::Playlists {
+        if phone && !all && filter == Filter::Playlists {
             // Translators: Library filter for playlists created by the signed-in user.
             let label = gettext(locale, "By You");
             let by_you = app.settings.library_by_you;
@@ -1282,6 +1304,10 @@ fn contents(app: &mut App, ui: &mut egui::Ui, grid_art: Option<Rect>, phone: boo
         );
     } else {
         ui.horizontal_wrapped(chips);
+    }
+    if all {
+        // Everything takes the playlists' order.
+        filter = Filter::Playlists;
     }
     let sort = selected_sort(app, filter);
     ui.add_space(if phone { 12.0 } else { 4.0 });
@@ -1312,6 +1338,7 @@ fn contents(app: &mut App, ui: &mut egui::Ui, grid_art: Option<Rect>, phone: boo
     });
     ui.data_mut(|data| {
         data.insert_temp(filter_id, filter);
+        data.insert_temp(all_id, all);
         data.insert_temp(show_search_id, show_search);
     });
     if show_search {
@@ -1331,35 +1358,53 @@ fn contents(app: &mut App, ui: &mut egui::Ui, grid_art: Option<Rect>, phone: boo
     }
     ui.add_space(6.0);
 
-    // Make sure the selected shelf is loading.
-    match filter {
-        Filter::Playlists => {}
-        Filter::Albums => {
-            if !app.library.albums.loading
-                && app.library.albums.error.is_none()
-                && (!app.library.albums.loaded_once
-                    || (sort != LibrarySort::Library && app.library.albums.can_load_more()))
-            {
-                app.actions.push(Action::LoadMore(Page::Albums));
+    // Make sure the selected shelf is loading; the phone's everything list
+    // loads every shelf, and all of each so the mix is whole.
+    let shelves: &[Filter] = if all {
+        &[Filter::Albums, Filter::Artists, Filter::Podcasts]
+    } else {
+        std::slice::from_ref(&filter)
+    };
+    for shelf in shelves {
+        let (page, loading, failed, loaded_once, more) = match shelf {
+            Filter::Playlists => continue,
+            Filter::Albums => {
+                let list = &app.library.albums;
+                let state = (list.loading, list.error.is_some(), list.loaded_once);
+                (
+                    Page::Albums,
+                    state.0,
+                    state.1,
+                    state.2,
+                    list.can_load_more(),
+                )
             }
-        }
-        Filter::Artists => {
-            if !app.library.artists.loading
-                && app.library.artists.error.is_none()
-                && (!app.library.artists.loaded_once
-                    || (sort != LibrarySort::Library && app.library.artists.can_load_more()))
-            {
-                app.actions.push(Action::LoadMore(Page::Artists));
+            Filter::Artists => {
+                let list = &app.library.artists;
+                let state = (list.loading, list.error.is_some(), list.loaded_once);
+                (
+                    Page::Artists,
+                    state.0,
+                    state.1,
+                    state.2,
+                    list.can_load_more(),
+                )
             }
-        }
-        Filter::Podcasts => {
-            if !app.library.shows.loading
-                && app.library.shows.error.is_none()
-                && (!app.library.shows.loaded_once
-                    || (sort != LibrarySort::Library && app.library.shows.can_load_more()))
-            {
-                app.actions.push(Action::LoadMore(Page::Podcasts));
+            Filter::Podcasts => {
+                let list = &app.library.shows;
+                let state = (list.loading, list.error.is_some(), list.loaded_once);
+                (
+                    Page::Podcasts,
+                    state.0,
+                    state.1,
+                    state.2,
+                    list.can_load_more(),
+                )
             }
+        };
+        if !loading && !failed && (!loaded_once || ((all || sort != LibrarySort::Library) && more))
+        {
+            app.actions.push(Action::LoadMore(page));
         }
     }
 
@@ -1369,123 +1414,153 @@ fn contents(app: &mut App, ui: &mut egui::Ui, grid_art: Option<Rect>, phone: boo
     let mut loading = false;
     let mut error: Option<String> = None;
     let mut more_page: Option<Page> = None;
-    match filter {
-        Filter::Playlists => {
-            playlist_rows(app, sort, &needle, &mut entries);
-            match &app.library.playlists {
-                Loadable::Loaded(_) => {}
-                Loadable::Loading | Loadable::NotLoaded => loading = true,
-                Loadable::Failed(message) => error = Some(message.clone()),
-            }
-        }
-        Filter::Albums => {
-            for saved in &app.library.albums.items {
-                let album = &saved.album;
-                if !needle.is_empty()
-                    && !album.name.to_lowercase().contains(&needle)
-                    && !album
-                        .artists
-                        .iter()
-                        .any(|a| a.name.to_lowercase().contains(&needle))
-                {
-                    continue;
+    let kinds: &[Filter] = if all {
+        &[
+            Filter::Playlists,
+            Filter::Albums,
+            Filter::Artists,
+            Filter::Podcasts,
+        ]
+    } else {
+        std::slice::from_ref(&filter)
+    };
+    let mut playlist_count = 0;
+    for &shelf in kinds {
+        match shelf {
+            Filter::Playlists => {
+                playlist_rows(app, sort, &needle, &mut entries);
+                playlist_count = entries.len();
+                match &app.library.playlists {
+                    Loadable::Loaded(_) => {}
+                    Loadable::Loading | Loadable::NotLoaded => loading = true,
+                    Loadable::Failed(message) => error = Some(message.clone()),
                 }
-                let artists = crate::api::models::join_names(
-                    album.artists.iter().map(|artist| artist.name.as_str()),
-                );
-                entries.push(Entry {
-                    image: pick_image(&album.images, art.row).map(str::to_string),
-                    grid_image: pick_image(&album.images, art.grid).map(str::to_string),
-                    name: album.name.clone(),
-                    subtitle: format!("{} • {artists}", app.album_kind_label(album)),
-                    grid_subtitle: artists,
-                    page: Page::Album(album.id.clone()),
-                    uri: album.uri.clone(),
-                    round: false,
-                    liked: false,
-                    owned: false,
-                    editable: false,
-                    playlist_index: None,
-                    folder: None,
-                    depth: 0,
-                    added_at: saved_time(saved.added_at.as_deref()),
-                });
             }
-            loading = app.library.albums.loading && app.library.albums.items.is_empty();
-            error = app.library.albums.error.clone();
-            if app.library.albums.error.is_none() && app.library.albums.can_load_more() {
-                more_page = Some(Page::Albums);
-            }
-        }
-        Filter::Artists => {
-            for artist in &app.library.artists.items {
-                if !needle.is_empty() && !artist.name.to_lowercase().contains(&needle) {
-                    continue;
+            Filter::Albums => {
+                for saved in &app.library.albums.items {
+                    let album = &saved.album;
+                    if !needle.is_empty()
+                        && !album.name.to_lowercase().contains(&needle)
+                        && !album
+                            .artists
+                            .iter()
+                            .any(|a| a.name.to_lowercase().contains(&needle))
+                    {
+                        continue;
+                    }
+                    let artists = crate::api::models::join_names(
+                        album.artists.iter().map(|artist| artist.name.as_str()),
+                    );
+                    entries.push(Entry {
+                        image: pick_image(&album.images, art.row).map(str::to_string),
+                        grid_image: pick_image(&album.images, art.grid).map(str::to_string),
+                        name: album.name.clone(),
+                        subtitle: format!("{} • {artists}", app.album_kind_label(album)),
+                        grid_subtitle: artists,
+                        page: Page::Album(album.id.clone()),
+                        uri: album.uri.clone(),
+                        round: false,
+                        liked: false,
+                        owned: false,
+                        editable: false,
+                        playlist_index: None,
+                        folder: None,
+                        depth: 0,
+                        added_at: saved_time(saved.added_at.as_deref()),
+                    });
                 }
-                entries.push(Entry {
-                    image: pick_image(&artist.images, art.row).map(str::to_string),
-                    grid_image: pick_image(&artist.images, art.grid).map(str::to_string),
-                    name: artist.name.clone(),
-                    subtitle: gettext(locale, "Artist").into_owned(),
-                    grid_subtitle: String::new(),
-                    page: Page::Artist(artist.id.clone()),
-                    uri: artist.uri.clone(),
-                    round: true,
-                    liked: false,
-                    owned: false,
-                    editable: false,
-                    playlist_index: None,
-                    folder: None,
-                    depth: 0,
-                    added_at: None,
-                });
-            }
-            loading = app.library.artists.loading && app.library.artists.items.is_empty();
-            error = app.library.artists.error.clone();
-            if app.library.artists.error.is_none() && app.library.artists.can_load_more() {
-                more_page = Some(Page::Artists);
-            }
-        }
-        Filter::Podcasts => {
-            for saved in &app.library.shows.items {
-                let show = &saved.show;
-                // Audiobooks arrive as shows, but librespot can't play them.
-                if app.audiobook_shows.contains(&show.uri) {
-                    continue;
+                // The everything list speaks for the playlists alone.
+                if !all {
+                    loading = app.library.albums.loading && app.library.albums.items.is_empty();
+                    error = app.library.albums.error.clone();
+                    if app.library.albums.error.is_none() && app.library.albums.can_load_more() {
+                        more_page = Some(Page::Albums);
+                    }
                 }
-                if !needle.is_empty() && !show.name.to_lowercase().contains(&needle) {
-                    continue;
-                }
-                entries.push(Entry {
-                    image: pick_image(&show.images, art.row).map(str::to_string),
-                    grid_image: pick_image(&show.images, art.grid).map(str::to_string),
-                    name: show.name.clone(),
-                    // Translators: {publisher} is the podcast's publisher.
-                    subtitle: gettext(locale, "Podcast • {publisher}")
-                        .replace("{publisher}", &show.publisher),
-                    grid_subtitle: show.publisher.clone(),
-                    page: Page::Show(show.id.clone()),
-                    uri: show.uri.clone(),
-                    round: false,
-                    liked: false,
-                    owned: false,
-                    editable: false,
-                    playlist_index: None,
-                    folder: None,
-                    depth: 0,
-                    added_at: saved_time(saved.added_at.as_deref()),
-                });
             }
-            loading = app.library.shows.loading && app.library.shows.items.is_empty();
-            error = app.library.shows.error.clone();
-            if app.library.shows.error.is_none() && app.library.shows.can_load_more() {
-                more_page = Some(Page::Podcasts);
+            Filter::Artists => {
+                for artist in &app.library.artists.items {
+                    if !needle.is_empty() && !artist.name.to_lowercase().contains(&needle) {
+                        continue;
+                    }
+                    entries.push(Entry {
+                        image: pick_image(&artist.images, art.row).map(str::to_string),
+                        grid_image: pick_image(&artist.images, art.grid).map(str::to_string),
+                        name: artist.name.clone(),
+                        subtitle: gettext(locale, "Artist").into_owned(),
+                        grid_subtitle: String::new(),
+                        page: Page::Artist(artist.id.clone()),
+                        uri: artist.uri.clone(),
+                        round: true,
+                        liked: false,
+                        owned: false,
+                        editable: false,
+                        playlist_index: None,
+                        folder: None,
+                        depth: 0,
+                        added_at: None,
+                    });
+                }
+                // The everything list speaks for the playlists alone.
+                if !all {
+                    loading = app.library.artists.loading && app.library.artists.items.is_empty();
+                    error = app.library.artists.error.clone();
+                    if app.library.artists.error.is_none() && app.library.artists.can_load_more() {
+                        more_page = Some(Page::Artists);
+                    }
+                }
+            }
+            Filter::Podcasts => {
+                for saved in &app.library.shows.items {
+                    let show = &saved.show;
+                    // Audiobooks arrive as shows, but librespot can't play them.
+                    if app.audiobook_shows.contains(&show.uri) {
+                        continue;
+                    }
+                    if !needle.is_empty() && !show.name.to_lowercase().contains(&needle) {
+                        continue;
+                    }
+                    entries.push(Entry {
+                        image: pick_image(&show.images, art.row).map(str::to_string),
+                        grid_image: pick_image(&show.images, art.grid).map(str::to_string),
+                        name: show.name.clone(),
+                        // Translators: {publisher} is the podcast's publisher.
+                        subtitle: gettext(locale, "Podcast • {publisher}")
+                            .replace("{publisher}", &show.publisher),
+                        grid_subtitle: show.publisher.clone(),
+                        page: Page::Show(show.id.clone()),
+                        uri: show.uri.clone(),
+                        round: false,
+                        liked: false,
+                        owned: false,
+                        editable: false,
+                        playlist_index: None,
+                        folder: None,
+                        depth: 0,
+                        added_at: saved_time(saved.added_at.as_deref()),
+                    });
+                }
+                // The everything list speaks for the playlists alone.
+                if !all {
+                    loading = app.library.shows.loading && app.library.shows.items.is_empty();
+                    error = app.library.shows.error.clone();
+                    if app.library.shows.error.is_none() && app.library.shows.can_load_more() {
+                        more_page = Some(Page::Podcasts);
+                    }
+                }
             }
         }
     }
 
-    order_entries(app, filter, sort, &mut entries);
-    let custom_order = filter == Filter::Playlists && sort == LibrarySort::Local;
+    if all && !matches!(sort, LibrarySort::Name | LibrarySort::RecentlyPlayed) {
+        // A custom order knows only playlists: they keep it, the rest
+        // follow, and pins still lead.
+        order_entries(app, filter, sort, &mut entries[..playlist_count]);
+        order_entries(app, filter, LibrarySort::Library, &mut entries);
+    } else {
+        order_entries(app, filter, sort, &mut entries);
+    }
+    let custom_order = !all && filter == Filter::Playlists && sort == LibrarySort::Local;
     let pins = app.settings.library_pins();
     let pinned_rows = entries
         .iter()

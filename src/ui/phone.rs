@@ -1737,6 +1737,60 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    /// Your Library opens on everything, as Spotify's does: playlists,
+    /// albums and artists in one list with no chip chosen. A chip narrows
+    /// it to one kind; tapping it again, or the cross, shows all again.
+    #[cfg(feature = "demo")]
+    #[test]
+    fn the_library_opens_on_everything_and_a_chip_narrows_it() {
+        let (mut app, ctx, root) = demo_phone("phone-library-all");
+        app.open(Page::Library);
+        for action in std::mem::take(&mut app.actions) {
+            app.apply(action, &ctx);
+        }
+        for _ in 0..3 {
+            frame(&mut app, &ctx, Vec::new());
+        }
+        let everything = drawn(&mut app, &ctx);
+        let has = |texts: &[String], words: &str| texts.iter().any(|text| text == words);
+        let has_prefix =
+            |texts: &[String], words: &str| texts.iter().any(|text| text.starts_with(words));
+        assert!(has(&everything, "Liked Songs"), "{everything:?}");
+        assert!(has(&everything, "Artist"), "no artist rows: {everything:?}");
+        assert!(
+            has_prefix(&everything, "Album •"),
+            "no album rows: {everything:?}"
+        );
+
+        let shown = text_positions(&frame(&mut app, &ctx, Vec::new()));
+        let chip = shown["Artists"];
+        tap(&mut app, &ctx, chip + vec2(4.0, 6.0));
+        let artists = drawn(&mut app, &ctx);
+        assert!(!has(&artists, "Liked Songs"), "{artists:?}");
+        assert!(!has_prefix(&artists, "Album •"), "{artists:?}");
+        assert!(has(&artists, "Artist"), "{artists:?}");
+
+        // The chosen chip again: everything is back.
+        let shown = text_positions(&frame(&mut app, &ctx, Vec::new()));
+        tap(&mut app, &ctx, shown["Artists"] + vec2(4.0, 6.0));
+        assert!(has(&drawn(&mut app, &ctx), "Liked Songs"));
+
+        // Or the cross left of the chips.
+        let shown = text_positions(&frame(&mut app, &ctx, Vec::new()));
+        tap(&mut app, &ctx, shown["Albums"] + vec2(4.0, 6.0));
+        let albums = drawn(&mut app, &ctx);
+        assert!(!has(&albums, "Liked Songs"), "{albums:?}");
+        let shown = text_positions(&frame(&mut app, &ctx, Vec::new()));
+        let left = shown["Albums"];
+        tap(
+            &mut app,
+            &ctx,
+            egui::pos2(left.x - 8.0 - 16.0 - 14.0, left.y + 6.0),
+        );
+        assert!(has(&drawn(&mut app, &ctx), "Liked Songs"));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     /// Every menu on the phone is a sheet across the whole screen, as
     /// Spotify's are: a menu that sets its own width opened as a narrow
     /// box in a corner. The sort sheet is titled and marks its choice.

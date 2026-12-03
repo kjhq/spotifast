@@ -536,6 +536,16 @@ pub fn populate(app: &mut App) {
     app.library.artists.items = (0..8).map(artist).collect();
     app.library.artists.loaded_once = true;
     app.library.artists.complete = true;
+    // What was played lately, kinds mixed, as a real account's history
+    // gives them: the library's Recently played order mixes them too.
+    app.recent_contexts = vec![
+        "spotify:playlist:pl1".to_string(),
+        album(2).uri,
+        artist(0).uri,
+        "spotify:playlist:pl3".to_string(),
+        album(5).uri,
+        artist(3).uri,
+    ];
     app.library.shows.absorb(
         0,
         page(
@@ -11977,6 +11987,8 @@ mod tests {
         );
         app.attach(&ctx);
         populate(&mut app);
+        // Nothing played yet, so the rows keep the playlists' own order.
+        app.recent_contexts.clear();
         assert!(app.settings.pinned_contexts.is_empty());
         assert!(app.settings.sidebar_order.is_empty());
         for _ in 0..3 {
