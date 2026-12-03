@@ -273,7 +273,7 @@ impl eframe::App for Phone {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.app.frame_ui(ui);
-        if let Some(colour) = crate::ui::phone::top_colour(ui.ctx())
+        if let Some(colour) = crate::ui::phone::status_bar_colour(ui.ctx())
             && self.bar_colour != Some(colour)
         {
             self.bar_colour = Some(colour);

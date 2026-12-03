@@ -36,6 +36,10 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
             spread: 0,
             color: palette.shadow,
         });
+    if super::phone::enabled() {
+        // The status bar dims with the screen under the dialog.
+        super::phone::dim_top(ctx);
+    }
     let response = egui::Modal::new(egui::Id::new("dialog"))
         .frame(frame)
         .backdrop_color(egui::Color32::from_black_alpha(if palette.dark {

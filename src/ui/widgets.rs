@@ -562,9 +562,9 @@ fn sheet_scrim(ctx: &egui::Context) {
         .sense(Sense::click())
         .show(ctx, |ui| {
             ui.expand_to_include_rect(screen);
-            ui.painter()
-                .rect_filled(screen, 0.0, Color32::from_black_alpha(150));
+            ui.painter().rect_filled(screen, 0.0, super::phone::SCRIM);
         });
+    super::phone::dim_top(ctx);
     // Above the tabs and the mini player, which float in the same order.
     ctx.move_to_top(area.response.layer_id);
 }

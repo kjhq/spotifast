@@ -95,12 +95,40 @@ fn top_colour_id() -> Id {
     Id::new("phone-top-colour")
 }
 
+/// The dimming over the whole screen under an open sheet, which the
+/// status bar takes too, as Spotify's does.
+pub(crate) const SCRIM: Color32 = Color32::from_black_alpha(150);
+
+fn dimmed_id() -> Id {
+    Id::new("phone-top-dimmed")
+}
+
+/// Marks this frame's screen as dimmed under a sheet.
+pub(crate) fn dim_top(ctx: &egui::Context) {
+    ctx.data_mut(|data| data.insert_temp(dimmed_id(), true));
+}
+
+/// The colour the status bar takes this frame: the top of the screen,
+/// dimmed with it under a sheet.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub(crate) fn status_bar_colour(ctx: &egui::Context) -> Option<Color32> {
+    let colour = top_colour(ctx)?;
+    let dimmed = ctx.data(|data| data.get_temp::<bool>(dimmed_id()).unwrap_or(false));
+    Some(if dimmed {
+        colour.blend(SCRIM).to_opaque()
+    } else {
+        colour
+    })
+}
+
 pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
     super::touch::update(ui.ctx());
     let screen = ui.max_rect();
     ui.ctx()
         .data_mut(|data| data.insert_temp(screen_id(), screen));
     set_top_colour(ui.ctx(), app.palette.window);
+    ui.ctx()
+        .data_mut(|data| data.insert_temp(dimmed_id(), false));
     let now = app.now_playing();
     if app.phone_player_open {
         if let Some(now) = &now {
@@ -2197,6 +2225,12 @@ mod tests {
         tap(&mut app, &ctx, shown["Recently played"] + vec2(4.0, 6.0));
         let open = text_positions(&frame(&mut app, &ctx, Vec::new()));
         assert!(open.contains_key("Sort by"), "no sort sheet: {open:?}");
+        // The status bar dims with the page under the sheet.
+        let bar = status_bar_colour(&ctx).expect("a status bar colour");
+        assert!(
+            bar.r() < app.palette.window.r() / 2 + 1 && bar != app.palette.window,
+            "the status bar stayed bright over a dimmed page: {bar:?}"
+        );
         app.actions.clear();
         assert!(app.back_pressed(&ctx));
         assert!(
@@ -2208,6 +2242,7 @@ mod tests {
         );
         let closed = text_positions(&frame(&mut app, &ctx, Vec::new()));
         assert!(!closed.contains_key("Sort by"), "the sheet stayed open");
+        assert_eq!(status_bar_colour(&ctx), Some(app.palette.window));
         assert_eq!(app.page(), &Page::Library);
         let _ = std::fs::remove_dir_all(root);
     }
