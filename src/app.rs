@@ -11845,7 +11845,7 @@ impl App {
     /// How long until the sleep timer pauses the music, if one is set.
     /// Read from the live player, not the frame's copy, so it holds in the
     /// background too, where no frame is drawn.
-    fn sleep_timer_left(&self) -> Option<Duration> {
+    pub(crate) fn sleep_timer_left(&self) -> Option<Duration> {
         use crate::model::SleepDeadline;
         let deadline = self.sleep_timer.as_ref()?;
         let now = self.now_playing_live();

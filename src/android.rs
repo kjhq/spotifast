@@ -147,6 +147,10 @@ static WAKE: Mutex<Option<EventLoopProxy<UserEvent>>> = Mutex::new(None);
 /// would ignore one, and [`KeepAwake`] keeps them from it anyway.
 const WAKE_MARK: u64 = u64::MAX;
 
+/// The shortest wait between the hidden app's background steps, sleep
+/// timer aside. Media buttons wake it at once whatever this is.
+const HIDDEN_TICK: std::time::Duration = std::time::Duration::from_secs(1);
+
 /// Runs the hidden app's background step now: the lock screen, the
 /// notification or a headset asked for something.
 pub(crate) fn wake_hidden() {
@@ -187,10 +191,17 @@ impl KeepAwake<'_> {
             return;
         };
         if woken || Instant::now() >= self.next {
-            let wait = match self.app.borrow_mut().headless_frame(ctx) {
+            let mut app = self.app.borrow_mut();
+            let wait = match app.headless_frame(ctx) {
                 Headless::WaitFor(wait) => wait,
                 Headless::Wait | Headless::Show | Headless::Quit => HEADLESS_TICK,
             };
+            // A playing app asks for a pass every 250 ms to move its progress
+            // bar, which nobody sees while it is hidden: wake at most once a
+            // second, or as the sleep timer runs out.
+            let wait = wait
+                .max(HIDDEN_TICK)
+                .min(app.sleep_timer_left().unwrap_or(HIDDEN_TICK));
             self.next = Instant::now() + wait;
         }
         event_loop.set_control_flow(ControlFlow::WaitUntil(self.next));
