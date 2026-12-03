@@ -1445,6 +1445,8 @@ pub enum Action {
     /// The phone's lyrics card came into view: ask for the playing song's
     /// words now, not when Now Playing opened.
     LyricsCardShown,
+    /// The card went out of view: later songs' words wait for it.
+    LyricsCardHidden,
     ToggleDevicesPopup,
     /// Ask GitHub for the latest release and report the result to the user.
     CheckForUpdates,

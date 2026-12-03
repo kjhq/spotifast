@@ -2204,7 +2204,7 @@ impl App {
             .filter(|intent| self.demo_heard_intent != Some(intent.at))
             .map(|intent| (intent.uri.clone(), intent.position_ms, intent.at));
         let playing = self.optimistic_playing.map(|(playing, _)| playing);
-        let seek = self
+        let mut seek = self
             .pending_remote_position
             .filter(|(_, at)| at.elapsed() < OPTIMISTIC_HOLD);
         let asked_track = asked.as_ref().and_then(|(uri, _, _)| {
@@ -2225,6 +2225,14 @@ impl App {
         }
         if let (Some((_, position_ms, at)), Some(track)) = (asked, asked_track) {
             self.demo_heard_intent = Some(at);
+            // A seek made before this request belongs to what played then.
+            seek = None;
+            self.pending_remote_position = None;
+            // The queue follows the song, so Next at its end hands over to
+            // the queue's head instead of finding it unanchored.
+            if let Loadable::Loaded(queue) = &mut self.queue {
+                queue.currently_playing = Some(PlayableItem::Track(track.clone()));
+            }
             state.item = Some(PlayableItem::Track(track));
             state.progress_ms = Some(position_ms);
             state.is_playing = true;
@@ -4979,6 +4987,12 @@ impl App {
         {
             self.request_lyrics();
         }
+    }
+
+    /// The phone's lyrics card left view, or the app was hidden: no song's
+    /// words are looked up until the card shows again.
+    pub(crate) fn lyrics_card_hidden(&mut self) {
+        self.phone_lyrics_asked = false;
     }
 
     /// The name a new playlist starts with on the phone: "My playlist #N",
@@ -13461,6 +13475,24 @@ impl App {
     /// Apply one queued UI action after drawing, updating optimistic local state
     /// and scheduling any backend work or preference persistence it requires.
     pub(crate) fn apply(&mut self, action: Action, ctx: &egui::Context) {
+        // The listener's own play, pause or skip outranks the sleep timer's
+        // check that its pause held: that check must not stop what they
+        // just started.
+        if matches!(
+            &action,
+            Action::PlayContext { .. }
+                | Action::PlaySearch { .. }
+                | Action::PlaySearchMatch { .. }
+                | Action::PlayEpisode { .. }
+                | Action::PlayUris { .. }
+                | Action::PlayFromRow { .. }
+                | Action::ShufflePlay(_)
+                | Action::TogglePlay
+                | Action::Next
+                | Action::Previous
+        ) {
+            self.sleep_pause_check = None;
+        }
         // Covers buttons, row double-clicks, keyboard/media shortcuts and IPC
         // before any optimistic state or queued request can change.
         let held = self.soloist_recovering()
@@ -13725,11 +13757,7 @@ impl App {
                 // which every shuffled play goes through.
                 self.play_request(PlayRequest::context(uri), true);
             }
-            Action::TogglePlay => {
-                // The listener's own choice outranks the timer's pause check.
-                self.sleep_pause_check = None;
-                self.toggle_play();
-            }
+            Action::TogglePlay => self.toggle_play(),
             Action::LoadArtistCard(id) => {
                 // Checked again here: the frame may have asked twice, or
                 // the network gone, since it was drawn.
@@ -14577,6 +14605,7 @@ impl App {
                 self.request_lyrics();
             }
             Action::LyricsCardShown => self.lyrics_card_shown(),
+            Action::LyricsCardHidden => self.lyrics_card_hidden(),
             Action::ToggleDevicesPopup => {
                 self.show_devices = !self.show_devices;
                 if self.show_devices {
@@ -17204,6 +17233,37 @@ mod tests {
         app.remote.as_mut().unwrap().state.progress_ms = Some(40_000);
         draw(&ctx, &mut app);
         assert_eq!(app.remote.as_ref().unwrap().state.progress_ms, Some(40_000));
+
+        // A seek made just before a new request does not move the song it
+        // starts, and the queue follows the song so Next can hand over.
+        app.pending_remote_position = Some((120_000, Instant::now()));
+        let other = app.library.liked.items[2].track.clone();
+        app.apply(
+            Action::PlayUris {
+                uris: vec![other.uri.clone()],
+                index: 0,
+            },
+            &ctx,
+        );
+        draw(&ctx, &mut app);
+        let state = &app.remote.as_ref().unwrap().state;
+        assert_eq!(
+            state.item.as_ref().map(PlayableItem::uri),
+            Some(other.uri.as_str())
+        );
+        assert!(
+            state.progress_ms.is_some_and(|at| at < 5_000),
+            "an older seek moved the new song: {:?}",
+            state.progress_ms
+        );
+        let Loadable::Loaded(queue) = &app.queue else {
+            panic!("the demo has a queue");
+        };
+        assert_eq!(
+            queue.currently_playing.as_ref().map(PlayableItem::uri),
+            Some(other.uri.as_str()),
+            "the queue still names the old song"
+        );
     }
 
     #[test]

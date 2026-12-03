@@ -2052,8 +2052,8 @@ fn lyrics_card(app: &mut App, ui: &mut egui::Ui, colour: Color32) {
     // Scrolled away again, the next song's words wait until it is back.
     if card.inner.intersect(ui.clip_rect()).height() >= 120.0 {
         app.actions.push(Action::LyricsCardShown);
-    } else {
-        app.phone_lyrics_asked = false;
+    } else if app.phone_lyrics_asked {
+        app.actions.push(Action::LyricsCardHidden);
     }
 }
 
@@ -3697,6 +3697,16 @@ mod tests {
         assert!(app.sleep_pause_check.is_some());
         app.apply(Action::TogglePlay, &ctx);
         assert!(app.sleep_pause_check.is_none(), "the resume kept the check");
+        // So does a list started on shuffle, or a skip.
+        app.sleep_pause_check = Some(std::time::Instant::now());
+        app.apply(Action::ShufflePlay("spotify:playlist:pl1".into()), &ctx);
+        assert!(
+            app.sleep_pause_check.is_none(),
+            "a shuffle play kept the check"
+        );
+        app.sleep_pause_check = Some(std::time::Instant::now());
+        app.apply(Action::Next, &ctx);
+        assert!(app.sleep_pause_check.is_none(), "a skip kept the check");
         assert!(app.believed_playing());
         app.apply(Action::TogglePlay, &ctx);
 
@@ -6693,7 +6703,11 @@ mod tests {
             "another song's words: {seen:?}"
         );
         // Back under the fold, later songs are not looked up.
+        app.actions.clear();
         let _ = drawn(&mut app, &ctx);
+        for action in std::mem::take(&mut app.actions) {
+            app.apply(action, &ctx);
+        }
         assert!(!app.phone_lyrics_asked, "the card left view and still asks");
         let _ = std::fs::remove_dir_all(root);
     }

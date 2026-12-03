@@ -30,7 +30,9 @@ Start the app on demo data first, so no Spotify sign-in is needed:
     uv run android/crawl.py --out ~/.cache/spotifast-dev/crawl
 
 It refuses a serial that is not an emulator unless `--allow-device`, and an
-app without the demo marker unless `--allow-live`. Every agent-device command
+app that does not open on demo data (marker present and the app's own log
+line after every launch) unless `--allow-live`. It never clears the device's
+log; it reads only lines logged since it started. Every agent-device command
 gets `--serial`, so input and screenshots go to the device adb checks.
 """
 
@@ -47,6 +49,8 @@ from pathlib import Path
 from PIL import Image, ImageChops, ImageDraw
 
 PACKAGE = "dev.kjhq.spotifast"
+# What a demo build logs when it opens on the sample data (src/android.rs).
+DEMO_LOG_LINE = "opened on the sample data"
 
 
 # PlaybackState's numbers, which older Android images print alone.
@@ -72,6 +76,15 @@ class Crawl:
     notes: list[str] = field(default_factory=list)
     count: int = 0
     wide_pages: set[str] = field(default_factory=set)
+    # Crawl a signed-in app (`--allow-live`) instead of insisting on demo data.
+    live: bool = False
+    # Log lines already read, so the device's log is never cleared: it may
+    # hold other apps' evidence. Lines read but not yet checked wait in
+    # `log_pending`.
+    log_seen: set[str] = field(default_factory=set)
+    log_pending: list[str] = field(default_factory=list)
+    # The app's process that last proved it runs on demo data.
+    app_pid: str = ""
 
     # Device ---------------------------------------------------------------
 
@@ -118,9 +131,46 @@ class Crawl:
         # Lets flings, page loads and animations finish before a picture.
         time.sleep(seconds)
 
+    def read_log(self) -> None:
+        """Moves log lines not read before into `log_pending`."""
+        for line in self.adb("logcat", "-d", "-v", "threadtime").splitlines():
+            if line not in self.log_seen:
+                self.log_seen.add(line)
+                self.log_pending.append(line)
+
+    def skip_old_log(self) -> None:
+        """Treats everything logged so far as read, without clearing it."""
+        self.read_log()
+        self.log_pending.clear()
+
+    def ensure_demo(self) -> None:
+        """Stops the crawl unless the running app opened on demo data: the
+        marker alone is not enough, as a build without the demo feature
+        ignores it and restores the sign-in."""
+        if self.live:
+            return
+        if not demo_marked(self.serial):
+            raise SystemExit(f"crawl: the demo marker is gone from {self.serial}; stopping before a live session")
+        for _ in range(10):
+            self.read_log()
+            if any(DEMO_LOG_LINE in line for line in self.log_pending):
+                self.app_pid = self.adb("shell", "pidof", PACKAGE).strip()
+                return
+            time.sleep(0.5)
+        raise SystemExit(
+            "crawl: the app did not report opening on demo data (is it a `demo` build?); "
+            "stopping before a live session. Pass --allow-live to crawl a signed-in app."
+        )
+
     def healthy(self, step: str) -> bool:
         pid = self.adb("shell", "pidof", PACKAGE).strip()
-        log = self.adb("logcat", "-d", "-v", "brief")
+        # Started again (Android brought it back after a crash, say): it must
+        # prove demo data again before the crawl goes on.
+        if pid and pid != self.app_pid:
+            self.ensure_demo()
+        self.read_log()
+        log = "\n".join(self.log_pending)
+        self.log_pending.clear()
         bad = [
             line
             for line in log.splitlines()
@@ -135,7 +185,6 @@ class Crawl:
             if line not in self.wide_pages:
                 self.wide_pages.add(line)
                 self.flags.append(f"**{step}**: page {line}")
-        self.adb("logcat", "-c")
         if bad:
             self.flags.append(f"**{step}**: crash in the log:\n\n```\n" + "\n".join(bad[-8:]) + "\n```")
         if not pid:
@@ -169,6 +218,7 @@ class Crawl:
         # and makes every check read it instead of the app.
         self.adb("shell", "cmd", "statusbar", "collapse")
         self.settle(2.5)
+        self.ensure_demo()
 
     def session(self) -> tuple[str, str]:
         """The app's media session as Android holds it: state and song."""
@@ -473,7 +523,9 @@ def demo_marked(serial: str) -> bool:
     """Whether the app on `serial` starts on demo data (its `files/demo`
     marker), so the crawl touches no Spotify account."""
     run = subprocess.run(
-        ["adb", "-s", serial, "shell", "run-as", PACKAGE, "sh", "-c", "test -e files/demo && echo demo"],
+        # adb joins its arguments with spaces for the device's shell, so the
+        # script needs its own quotes to reach `sh -c` as one argument.
+        ["adb", "-s", serial, "shell", "run-as", PACKAGE, "sh", "-c", "'test -e files/demo && echo demo'"],
         check=False,
         capture_output=True,
         text=True,
@@ -514,7 +566,7 @@ def main() -> int:
         )
     run_out = args.out / time.strftime("%Y%m%d-%H%M%S")
     run_out.mkdir(parents=True)
-    crawl = Crawl(args.agent_device, args.serial, run_out)
+    crawl = Crawl(args.agent_device, args.serial, run_out, live=args.allow_live)
     # The device tool swaps in its own invisible keyboard; put the user's
     # back afterwards, or the next look at a text field shows no keyboard.
     keyboard = crawl.adb("shell", "settings", "get", "secure", "default_input_method").strip()
@@ -531,7 +583,7 @@ def main() -> int:
 
 
 def crawl_all(crawl: Crawl, args: argparse.Namespace) -> int:
-    crawl.adb("logcat", "-c")
+    crawl.skip_old_log()
     crawl.relaunch()
     crawl.shot("launch")  # also learns the screen size
     stuck = crawl.preflight()

@@ -80,6 +80,8 @@ fn run(android: AndroidApp) -> eframe::Result<()> {
     app.load_custom_themes(&waker);
     #[cfg(feature = "demo")]
     if demo {
+        // android/crawl.py waits for this line before it touches the app.
+        log::info!("demo: opened on the sample data");
         crate::demo::populate(&mut app);
         crate::demo::fill_pages(&mut app);
         // Search opens on its tiles, as on a fresh install, not on the
@@ -217,6 +219,9 @@ impl ApplicationHandler<UserEvent> for KeepAwake<'_> {
     fn suspended(&mut self, event_loop: &ActiveEventLoop) {
         self.eframe.suspended(event_loop);
         self.hidden = true;
+        // No card on screen while hidden: later songs' words are not looked
+        // up until it shows again.
+        self.app.borrow_mut().lyrics_card_hidden();
         self.next = Instant::now();
     }
 
