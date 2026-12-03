@@ -1149,6 +1149,21 @@ pub struct Toast {
     pub created: Instant,
 }
 
+/// A sleep timer's choice: minutes from now, or the end of the song.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SleepChoice {
+    Minutes(u32),
+    EndOfTrack,
+}
+
+/// When a set sleep timer pauses the music.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SleepDeadline {
+    At(Instant),
+    /// When this song (its URI) is over.
+    EndOf(String),
+}
+
 /// Actions emitted while drawing and applied afterward to avoid borrow conflicts.
 #[derive(Clone, Debug)]
 pub enum Action {
@@ -1203,6 +1218,8 @@ pub enum Action {
     },
     ShufflePlay(String),
     TogglePlay,
+    /// Sets the sleep timer, or turns it off.
+    SetSleepTimer(Option<SleepChoice>),
     Next,
     Previous,
     Seek(u32),

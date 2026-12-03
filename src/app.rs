@@ -933,6 +933,8 @@ pub struct App {
     /// Context URIs most recently played, newest first: the sidebar's
     /// order. Kept with the session, so it survives a restart.
     pub recent_contexts: Vec<String>,
+    /// When the sleep timer pauses the music, if set.
+    pub sleep_timer: Option<crate::model::SleepDeadline>,
     /// Search was opened to type from another page, so the phone's Back
     /// returns there rather than stopping at the Search tab's tiles.
     pub(crate) search_from_elsewhere: bool,
@@ -1618,6 +1620,7 @@ impl App {
             user_images: HashMap::new(),
             recent_contexts: session.recent_contexts.clone(),
             search_from_elsewhere: false,
+            sleep_timer: None,
             resume_context: session.last_context.clone(),
             resume_track: session.last_track.clone(),
             resume_position_ms: session.last_position_ms,
@@ -11836,6 +11839,38 @@ impl App {
         self.resume_load = expected;
     }
 
+    /// Pauses the music once the sleep timer is up, and asks for a frame
+    /// then, which also comes while the phone's screen is off (the media
+    /// session's commands wake the app the same way).
+    fn check_sleep_timer(&mut self, ctx: &egui::Context) {
+        use crate::model::SleepDeadline;
+        let Some(deadline) = &self.sleep_timer else {
+            return;
+        };
+        let now = self.now_playing();
+        let left = match deadline {
+            SleepDeadline::At(at) => at.saturating_duration_since(Instant::now()),
+            SleepDeadline::EndOf(uri) => match &now {
+                // Another song has begun, or this one is about to end.
+                Some(now) if now.uri != *uri => Duration::ZERO,
+                Some(now) => Duration::from_millis(u64::from(
+                    now.duration_ms
+                        .saturating_sub(now.position_ms)
+                        .saturating_sub(300),
+                )),
+                None => Duration::ZERO,
+            },
+        };
+        if !left.is_zero() {
+            ctx.request_repaint_after(left);
+            return;
+        }
+        self.sleep_timer = None;
+        if self.believed_playing() {
+            self.toggle_play();
+        }
+    }
+
     fn toggle_play(&mut self) {
         let playing = self.now_playing().map(|now| now.playing);
         match self.target() {
@@ -13545,6 +13580,30 @@ impl App {
                 self.play_request(PlayRequest::context(uri), true);
             }
             Action::TogglePlay => self.toggle_play(),
+            Action::SetSleepTimer(choice) => {
+                use crate::model::{SleepChoice, SleepDeadline};
+                self.sleep_timer = match choice {
+                    None => None,
+                    Some(SleepChoice::Minutes(minutes)) => Some(SleepDeadline::At(
+                        Instant::now() + Duration::from_secs(u64::from(minutes) * 60),
+                    )),
+                    Some(SleepChoice::EndOfTrack) => {
+                        self.now_playing().map(|now| SleepDeadline::EndOf(now.uri))
+                    }
+                };
+                if let Some(choice) = choice {
+                    self.toast(match choice {
+                        SleepChoice::EndOfTrack => {
+                            gettext(self.locale, "Sleep timer set: end of song").into_owned()
+                        }
+                        SleepChoice::Minutes(minutes) => {
+                            // Translators: {minutes} is a number of minutes.
+                            gettext(self.locale, "Sleep timer set: {minutes} min")
+                                .replace("{minutes}", &minutes.to_string())
+                        }
+                    });
+                }
+            }
             Action::Next if self.resume_only() => {
                 self.step_resume(true);
             }
@@ -15791,6 +15850,7 @@ impl App {
         let ctx = &ctx;
         self.pixels_per_point = ctx.pixels_per_point();
         self.refresh_frame_now();
+        self.check_sleep_timer(ctx);
         self.apply_theme(ctx);
         let autoscroll_on = crate::autoscroll::enabled(self.settings.middle_click_autoscroll);
         self.autoscroll.begin(ctx, autoscroll_on);

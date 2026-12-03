@@ -9,7 +9,7 @@ use std::sync::OnceLock;
 use egui::{Align2, Color32, CornerRadius, Frame, Id, Margin, Rect, Sense, UiBuilder, pos2, vec2};
 
 use crate::app::{App, NowPlaying};
-use crate::i18n::{gettext, pgettext};
+use crate::i18n::{gettext, ngettext, pgettext};
 use crate::model::{Action, HomeShelves, Loadable, Page};
 use crate::player::RepeatMode;
 use crate::theme::{self, Icon};
@@ -219,23 +219,27 @@ fn queue_foot(app: &mut App, ctx: &egui::Context, screen: Rect, now: Option<&Now
                 RepeatMode::Context => (Icon::Repeat, true),
                 RepeatMode::Track => (Icon::Repeat1, true),
             };
+            let timer_on = app.sleep_timer.is_some();
             let buttons = [
                 (
                     Icon::Shuffle,
                     now.shuffle,
                     gettext(app.locale, "Shuffle"),
-                    Action::ToggleShuffle,
+                    Some(Action::ToggleShuffle),
                 ),
                 (
                     repeat_icon,
                     repeat_on,
                     gettext(app.locale, "Repeat"),
-                    Action::CycleRepeat,
+                    Some(Action::CycleRepeat),
                 ),
+                // Spotify's sleep timer, which opens its choices.
+                (Icon::Moon, timer_on, gettext(app.locale, "Timer"), None),
             ];
+            let count = buttons.len() as f32;
             let width = 96.0;
             for (index, (icon, on, label, action)) in buttons.into_iter().enumerate() {
-                let x = foot.left() + foot.width() * (0.3 + 0.4 * index as f32);
+                let x = foot.left() + foot.width() * ((index as f32 + 0.5) / count);
                 let cell = Rect::from_center_size(pos2(x, foot.center().y), vec2(width, 56.0));
                 let response =
                     ui.interact(cell, Id::new(("phone-queue-foot", index)), Sense::click());
@@ -257,9 +261,47 @@ fn queue_foot(app: &mut App, ctx: &egui::Context, screen: Rect, now: Option<&Now
                     theme::medium(11.5),
                     colour,
                 );
-                if response.clicked() {
-                    app.actions.push(action);
+                match action {
+                    Some(action) if response.clicked() => app.actions.push(action),
+                    Some(_) => {}
+                    None => sleep_timer_sheet(app, &response),
                 }
+            }
+        });
+}
+
+/// Spotify's sleep timer choices, in a sheet; with a timer set, a way to
+/// turn it off first.
+fn sleep_timer_sheet(app: &mut App, button: &egui::Response) {
+    use crate::model::SleepChoice;
+    let palette = app.palette;
+    let locale = app.locale;
+    let on = app.sleep_timer.is_some();
+    egui::Popup::menu(button)
+        .id(Id::new("phone-sleep-timer"))
+        .frame(widgets::menu_frame(&palette))
+        .phone_sheet(&palette)
+        .show_sheet(|ui| {
+            widgets::sheet_title(ui, &palette, &gettext(locale, "Sleep timer"));
+            if on && widgets::sheet_choice(ui, &palette, &gettext(locale, "Turn off timer"), false)
+            {
+                app.actions.push(Action::SetSleepTimer(None));
+            }
+            for minutes in [5, 10, 15, 30, 45] {
+                let label = ngettext(locale, "{count} minute", "{count} minutes", minutes)
+                    .replace("{count}", &minutes.to_string());
+                if widgets::sheet_choice(ui, &palette, &label, false) {
+                    app.actions
+                        .push(Action::SetSleepTimer(Some(SleepChoice::Minutes(minutes))));
+                }
+            }
+            if widgets::sheet_choice(ui, &palette, &gettext(locale, "1 hour"), false) {
+                app.actions
+                    .push(Action::SetSleepTimer(Some(SleepChoice::Minutes(60))));
+            }
+            if widgets::sheet_choice(ui, &palette, &gettext(locale, "End of song"), false) {
+                app.actions
+                    .push(Action::SetSleepTimer(Some(SleepChoice::EndOfTrack)));
             }
         });
 }
@@ -3358,6 +3400,78 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    /// Spotify's sleep timer: set from the queue's foot, it pauses the music
+    /// when its time is up, or when the song ends.
+    #[cfg(feature = "demo")]
+    #[test]
+    fn the_sleep_timer_pauses_the_music() {
+        use crate::model::{SleepChoice, SleepDeadline};
+        let (mut app, ctx, root) = demo_phone("phone-sleep-timer");
+        let whole = |app: &mut App| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(test_screen()),
+                    ..Default::default()
+                },
+                |ui| app.frame_ui(ui),
+            );
+            output.textures_delta.clear();
+            output
+        };
+        // The queue's foot offers it.
+        app.open(Page::Queue);
+        whole(&mut app);
+        let shown = text_positions(&whole(&mut app));
+        let timer = *shown
+            .get("Timer")
+            .unwrap_or_else(|| panic!("no Timer at the queue's foot: {shown:?}"));
+        tap(&mut app, &ctx, timer + vec2(4.0, -20.0));
+        let shown = text_positions(&frame(&mut app, &ctx, Vec::new()));
+        assert!(
+            shown.contains_key("Sleep timer"),
+            "no sleep timer sheet: {shown:?}"
+        );
+        let fifteen = *shown.get("15 minutes").expect("no 15 minutes");
+        app.actions.clear();
+        tap(&mut app, &ctx, fifteen + vec2(4.0, 6.0));
+        assert!(
+            app.actions.iter().any(|action| matches!(
+                action,
+                Action::SetSleepTimer(Some(SleepChoice::Minutes(15)))
+            )),
+            "{:?}",
+            app.actions
+        );
+        whole(&mut app);
+        match app.sleep_timer {
+            Some(SleepDeadline::At(at)) => {
+                let left = at.saturating_duration_since(std::time::Instant::now());
+                assert!(left.as_secs() > 890 && left.as_secs() <= 900, "{left:?}");
+            }
+            ref other => panic!("no deadline set: {other:?}"),
+        }
+        // Its time is up: the music pauses and the timer goes.
+        assert!(app.believed_playing(), "the demo plays");
+        app.sleep_timer = Some(SleepDeadline::At(
+            std::time::Instant::now() - std::time::Duration::from_secs(1),
+        ));
+        whole(&mut app);
+        whole(&mut app);
+        assert!(app.sleep_timer.is_none(), "the timer stayed");
+        assert!(!app.believed_playing(), "the music plays on");
+
+        // End of the song: the next one starting pauses it too.
+        app.apply(Action::TogglePlay, &ctx);
+        assert!(app.believed_playing());
+        app.apply(Action::SetSleepTimer(Some(SleepChoice::EndOfTrack)), &ctx);
+        let uri = app.now_playing().expect("a song").uri;
+        assert!(matches!(&app.sleep_timer, Some(SleepDeadline::EndOf(held)) if *held == uri));
+        app.sleep_timer = Some(SleepDeadline::EndOf("spotify:track:before".into()));
+        whole(&mut app);
+        assert!(app.sleep_timer.is_none() && !app.believed_playing());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     /// "Add to playlist" opens Spotify's screen of its own on the phone:
     /// Cancel, the playlists to tick with Liked Songs first, and Done,
     /// which alone changes anything.
@@ -4678,7 +4792,7 @@ mod tests {
             // the page; what lies under them is out of a finger's reach, not
             // in its way.
             let floating: &[&str] = if page == Page::Queue {
-                &["Shuffle", "Repeat"]
+                &["Shuffle", "Repeat", "Timer"]
             } else {
                 &["Now playing", "Home", "Search", "Your Library", "Create"]
             };
@@ -5119,7 +5233,7 @@ mod tests {
                 "{gone} shows on the queue: {names:?}"
             );
         }
-        for wanted in ["Shuffle", "Repeat"] {
+        for wanted in ["Shuffle", "Repeat", "Timer"] {
             assert!(
                 names.iter().any(|name| name == wanted),
                 "no {wanted} on the queue: {names:?}"
@@ -5127,7 +5241,7 @@ mod tests {
         }
         // A tap on Shuffle toggles it.
         app.actions.clear();
-        let at = egui::pos2(412.0 * 0.3, 880.0 - QUEUE_FOOT / 2.0);
+        let at = egui::pos2(412.0 / 6.0, 880.0 - QUEUE_FOOT / 2.0);
         tap(&mut app, &ctx, at);
         assert!(
             app.actions
