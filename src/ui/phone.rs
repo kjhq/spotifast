@@ -1062,8 +1062,8 @@ fn now_playing(app: &mut App, ui: &mut egui::Ui, now: &NowPlaying) {
                         ui.add_space(20.0);
                         let cards_top = ui.cursor().top();
                         lyrics_card(app, ui, colour);
-                        artist_card(app, ui, now, colour);
-                        up_next_card(app, ui, colour);
+                        artist_card(app, ui, now);
+                        up_next_card(app, ui);
                         // The cards can always rise to the sticky bar, so the
                         // controls scroll away under it as in Spotify and are
                         // never left half under the bar when the cards are few.
@@ -1215,7 +1215,7 @@ fn sticky_bar(
 
 /// What plays next, three songs of it, in a card as Spotify's player ends
 /// with, and the way to the whole queue.
-fn up_next_card(app: &mut App, ui: &mut egui::Ui, colour: Color32) {
+fn up_next_card(app: &mut App, ui: &mut egui::Ui) {
     let cover_px = app.art_px(44.0);
     let upcoming: Vec<(String, String, String, Option<String>)> = app
         .queue
@@ -1242,7 +1242,7 @@ fn up_next_card(app: &mut App, ui: &mut egui::Ui, colour: Color32) {
     let palette = app.palette;
     ui.add_space(16.0);
     Frame::new()
-        .fill(card_fill(&palette, colour))
+        .fill(info_card_fill(&palette))
         .corner_radius(CornerRadius::same(12))
         .inner_margin(Margin::same(16))
         .show(ui, |ui| {
@@ -1715,11 +1715,50 @@ fn card_fill(palette: &theme::Palette, colour: Color32) -> Color32 {
     }
 }
 
+/// Darkens the top `depth` of a photo with corners `radius` round, fading
+/// to nothing, inside its rounded corners.
+fn shade_photo_top(painter: &egui::Painter, photo: Rect, radius: f32, depth: f32) {
+    let top = Color32::from_black_alpha(120);
+    let alpha_at = |y: f32| top.gamma_multiply(1.0 - (y / depth).clamp(0.0, 1.0));
+    // Within the corners' height, a line a point tall each, set in to the
+    // curve.
+    let mut y = 0.0;
+    while y < radius {
+        let dy = radius - y - 0.5;
+        let inset = radius - (radius * radius - dy * dy).max(0.0).sqrt();
+        let line = Rect::from_min_max(
+            pos2(photo.left() + inset, photo.top() + y),
+            pos2(photo.right() - inset, photo.top() + y + 1.0),
+        );
+        painter.rect_filled(line, 0.0, alpha_at(y + 0.5));
+        y += 1.0;
+    }
+    let rest = Rect::from_min_max(
+        pos2(photo.left(), photo.top() + radius),
+        pos2(photo.right(), photo.top() + depth),
+    );
+    painter.add(widgets::vertical_gradient(
+        rest,
+        alpha_at(radius),
+        Color32::TRANSPARENT,
+    ));
+}
+
+/// The fill of the cards about the song under the player, which Spotify
+/// keeps a dark grey on any cover; only the lyrics take its colour.
+fn info_card_fill(palette: &theme::Palette) -> Color32 {
+    if palette.dark {
+        Color32::from_rgb(0x24, 0x24, 0x24)
+    } else {
+        palette.surface
+    }
+}
+
 /// "About the artist" under the player, as in Spotify's app: the song's
 /// first artist's photo, name and followers, a Follow button, and a tap
 /// through to the artist. The artist is fetched once the card comes into
 /// view, not for every song that plays.
-fn artist_card(app: &mut App, ui: &mut egui::Ui, now: &NowPlaying, colour: Color32) {
+fn artist_card(app: &mut App, ui: &mut egui::Ui, now: &NowPlaying) {
     if now.is_episode {
         return;
     }
@@ -1750,7 +1789,7 @@ fn artist_card(app: &mut App, ui: &mut egui::Ui, now: &NowPlaying, colour: Color
         return;
     };
     let palette = app.palette;
-    let fill = card_fill(&palette, colour);
+    let fill = info_card_fill(&palette);
     ui.add_space(16.0);
     let (photo, response) = ui.allocate_exact_size(vec2(width, photo_height), Sense::click());
     widgets::paint_cover(
@@ -1762,8 +1801,10 @@ fn artist_card(app: &mut App, ui: &mut egui::Ui, now: &NowPlaying, colour: Color
         Icon::User,
         Some(app.backend.art()),
     );
-    // The heading reads white over a pale photo on a soft shadow around
-    // it; one hard copy offset under it read as a blurred double.
+    // The heading reads white over a pale photo on a shade across the
+    // photo's top, as Spotify's does, and a soft shadow around it; one
+    // hard copy offset under it read as a blurred double.
+    shade_photo_top(ui.painter(), photo, 12.0, 72.0);
     let heading = gettext(app.locale, "About the artist");
     let soft = Color32::from_black_alpha(46);
     for (offset, colour) in [
@@ -1803,7 +1844,7 @@ fn artist_card(app: &mut App, ui: &mut egui::Ui, now: &NowPlaying, colour: Color
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
                     ui.set_width((ui.available_width() - 110.0).max(0.0));
-                    theme::text(ui, &artist.name, theme::bold(16.0), palette.text);
+                    theme::text(ui, &artist.name, theme::bold(20.0), palette.text);
                     if let Some(followers) = &artist.followers {
                         theme::text(
                             ui,
