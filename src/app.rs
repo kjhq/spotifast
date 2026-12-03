@@ -5005,7 +5005,11 @@ impl App {
                 self.refresh_devices();
             }
             let playlist_open = self.settings.winamp_window && self.settings.playlist_open;
-            if (self.show_queue_panel || matches!(self.page(), Page::Queue) || playlist_open)
+            // The phone's player ends with what plays next.
+            if (self.show_queue_panel
+                || matches!(self.page(), Page::Queue)
+                || playlist_open
+                || self.phone_player_open)
                 && !self.queue.is_loading()
                 && self
                     .queue_fetched_at

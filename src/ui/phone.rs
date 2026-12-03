@@ -775,47 +775,239 @@ fn now_playing(app: &mut App, ui: &mut egui::Ui, now: &NowPlaying) {
                 colour,
                 palette.window,
             );
-            egui::ScrollArea::vertical()
+            // Where the song's name sits, to know when it has scrolled under
+            // the top, and whether a tap on the bar asked to go back up.
+            let mut song_top = f32::INFINITY;
+            let to_top_id = Id::new("phone-player-to-top");
+            let to_top = ui
+                .ctx()
+                .data_mut(|data| data.remove_temp::<bool>(to_top_id))
+                .unwrap_or(false);
+            let mut area = egui::ScrollArea::vertical()
                 .id_salt("phone-player")
                 .auto_shrink([false, false])
                 .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
-                .scroll_source(super::touch::vertical_source(ui.ctx()))
-                .show(ui, |ui| {
-                    Frame::new()
-                        .inner_margin(Margin {
-                            left: 24,
-                            right: 24,
-                            top: 4,
-                            bottom: 24,
-                        })
-                        .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            player_header(app, ui);
-                            ui.add_space(18.0);
-                            let side = ui.available_width();
-                            let (art, _) = ui.allocate_exact_size(vec2(side, side), Sense::hover());
-                            widgets::playing_cover(
-                                ui,
-                                &palette,
-                                app.backend.art(),
-                                "phone-player",
-                                app.small_art(now, side),
-                                art,
-                                4.0,
-                            );
-                            ui.add_space(16.0);
-                            song_row(app, ui, now);
-                            ui.add_space(8.0);
-                            seek(app, ui, now);
-                            ui.add_space(6.0);
-                            transport(app, ui, now);
-                            ui.add_space(10.0);
-                            device_row(app, ui, now);
-                            ui.add_space(20.0);
-                            lyrics_card(app, ui, colour);
-                            artist_card(app, ui, now, colour);
-                        });
+                .scroll_source(super::touch::vertical_source(ui.ctx()));
+            if to_top {
+                area = area.vertical_scroll_offset(0.0);
+            }
+            area.show(ui, |ui| {
+                Frame::new()
+                    .inner_margin(Margin {
+                        left: 24,
+                        right: 24,
+                        top: 4,
+                        bottom: 24,
+                    })
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        player_header(app, ui);
+                        ui.add_space(18.0);
+                        let side = ui.available_width();
+                        let (art, _) = ui.allocate_exact_size(vec2(side, side), Sense::hover());
+                        widgets::playing_cover(
+                            ui,
+                            &palette,
+                            app.backend.art(),
+                            "phone-player",
+                            app.small_art(now, side),
+                            art,
+                            4.0,
+                        );
+                        ui.add_space(16.0);
+                        song_top = ui.cursor().top();
+                        song_row(app, ui, now);
+                        ui.add_space(8.0);
+                        seek(app, ui, now);
+                        ui.add_space(6.0);
+                        transport(app, ui, now);
+                        ui.add_space(10.0);
+                        device_row(app, ui, now);
+                        ui.add_space(20.0);
+                        lyrics_card(app, ui, colour);
+                        artist_card(app, ui, now, colour);
+                        up_next_card(app, ui, colour);
+                    });
+            });
+            if song_top < screen.top() + 8.0 && sticky_bar(app, ui, now, screen, colour).clicked() {
+                ui.ctx().data_mut(|data| data.insert_temp(to_top_id, true));
+            }
+        });
+}
+
+/// Once the song's name scrolls under the top, Spotify keeps it there in
+/// a bar of the cover's colour, with save and play and a line of progress.
+/// A tap on the bar goes back up.
+fn sticky_bar(
+    app: &mut App,
+    ui: &mut egui::Ui,
+    now: &NowPlaying,
+    screen: Rect,
+    colour: Color32,
+) -> egui::Response {
+    let palette = app.palette;
+    let bar = Rect::from_min_size(screen.min, vec2(screen.width(), 64.0));
+    let response = ui.interact(bar, Id::new("phone-player-sticky"), Sense::click());
+    ui.painter().rect_filled(bar, 0.0, colour);
+    let play = Rect::from_center_size(pos2(bar.right() - 36.0, bar.center().y), vec2(44.0, 44.0));
+    let add = Rect::from_center_size(pos2(play.left() - 26.0, bar.center().y), vec2(44.0, 44.0));
+    let text = Rect::from_min_max(
+        pos2(bar.left() + 24.0, bar.top()),
+        pos2(add.left() - 8.0, bar.bottom()),
+    );
+    let painter = ui.painter().with_clip_rect(text.intersect(ui.clip_rect()));
+    painter.text(
+        pos2(text.left(), bar.center().y - 10.0),
+        egui::Align2::LEFT_CENTER,
+        &now.title,
+        theme::regular(16.0),
+        palette.text,
+    );
+    let artists = if now.artists.is_empty() {
+        now.subtitle.clone()
+    } else {
+        now.artists
+            .iter()
+            .map(|artist| artist.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    painter.text(
+        pos2(text.left(), bar.center().y + 11.0),
+        egui::Align2::LEFT_CENTER,
+        artists,
+        theme::regular(14.0),
+        Color32::from_white_alpha(200),
+    );
+    if !now.is_episode {
+        add_button(app, ui, add, 26.0, now, "phone-player-sticky-playlists");
+    }
+    let (icon, label) = if now.playing {
+        (Icon::PauseFilled, "Pause")
+    } else {
+        (Icon::PlayFilled, "Play")
+    };
+    if button_in(
+        ui,
+        play,
+        icon,
+        26.0,
+        Color32::WHITE,
+        &gettext(app.locale, label),
+    )
+    .clicked()
+    {
+        app.actions.push(Action::TogglePlay);
+    }
+    let line = Rect::from_min_size(pos2(bar.left(), bar.bottom() - 2.0), vec2(bar.width(), 2.0));
+    ui.painter()
+        .rect_filled(line, 0.0, Color32::from_white_alpha(60));
+    ui.painter().rect_filled(
+        Rect::from_min_size(line.min, vec2(line.width() * progress(now), 2.0)),
+        0.0,
+        Color32::WHITE,
+    );
+    response
+}
+
+/// What plays next, three songs of it, in a card as Spotify's player ends
+/// with, and the way to the whole queue.
+fn up_next_card(app: &mut App, ui: &mut egui::Ui, colour: Color32) {
+    let cover_px = app.art_px(44.0);
+    let upcoming: Vec<(String, String, String, Option<String>)> = app
+        .queue
+        .get()
+        .map(|queue| {
+            queue
+                .queue
+                .iter()
+                .take(3)
+                .map(|item| {
+                    (
+                        item.uri().to_owned(),
+                        item.name().to_owned(),
+                        item.subtitle(),
+                        item.image(cover_px).map(str::to_owned),
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    if upcoming.is_empty() {
+        return;
+    }
+    let palette = app.palette;
+    ui.add_space(16.0);
+    Frame::new()
+        .fill(card_fill(&palette, colour))
+        .corner_radius(CornerRadius::same(12))
+        .inner_margin(Margin::same(16))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                theme::text(
+                    ui,
+                    gettext(app.locale, "Up next"),
+                    theme::bold(15.0),
+                    palette.text,
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if theme::link(
+                        ui,
+                        gettext(app.locale, "Open queue"),
+                        theme::bold(13.0),
+                        palette.accent,
+                    )
+                    .clicked()
+                    {
+                        app.actions.push(Action::Open(Page::Queue));
+                    }
                 });
+            });
+            ui.add_space(8.0);
+            for (index, (uri, name, subtitle, image)) in upcoming.into_iter().enumerate() {
+                let (row, response) =
+                    ui.allocate_exact_size(vec2(ui.available_width(), 56.0), Sense::click());
+                response.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &name)
+                });
+                let cover =
+                    Rect::from_min_size(pos2(row.left(), row.center().y - 22.0), vec2(44.0, 44.0));
+                widgets::paint_cover(
+                    ui,
+                    &palette,
+                    image.as_deref(),
+                    cover,
+                    4.0,
+                    Icon::Music,
+                    Some(app.backend.art()),
+                );
+                let left = cover.right() + 12.0;
+                let painter = ui.painter().with_clip_rect(
+                    Rect::from_min_max(pos2(left, row.top()), row.max).intersect(ui.clip_rect()),
+                );
+                painter.text(
+                    pos2(left, row.center().y - 9.0),
+                    egui::Align2::LEFT_CENTER,
+                    &name,
+                    theme::regular(15.0),
+                    palette.text,
+                );
+                painter.text(
+                    pos2(left, row.center().y + 11.0),
+                    egui::Align2::LEFT_CENTER,
+                    &subtitle,
+                    theme::regular(13.0),
+                    palette.secondary,
+                );
+                if response.clicked() {
+                    app.actions.push(Action::PlayFromRow {
+                        context: crate::model::RowContext::Queue,
+                        uri,
+                        index: index as u32,
+                    });
+                }
+            }
         });
 }
 
@@ -2156,15 +2348,23 @@ mod tests {
                 _ => false,
             })
         };
-        assert!(!in_bar(&frame(&mut app, &ctx, Vec::new())), "named before scrolling");
+        assert!(
+            !in_bar(&frame(&mut app, &ctx, Vec::new())),
+            "named before scrolling"
+        );
         swipe(&mut app, &ctx, egui::pos2(200.0, 700.0), 500.0);
         for _ in 0..30 {
             frame(&mut app, &ctx, Vec::new());
         }
-        assert!(in_bar(&frame(&mut app, &ctx, Vec::new())), "no name in the bar");
+        assert!(
+            in_bar(&frame(&mut app, &ctx, Vec::new())),
+            "no name in the bar"
+        );
         tap(&mut app, &ctx, egui::pos2(20.0, 24.0));
         assert!(
-            app.actions.iter().any(|action| matches!(action, Action::Back)),
+            app.actions
+                .iter()
+                .any(|action| matches!(action, Action::Back)),
             "the back button took no tap: {:?}",
             app.actions
         );
@@ -2713,6 +2913,65 @@ mod tests {
                 .any(|action| matches!(action, Action::Open(Page::Artist(_)))),
             "a tap on the card did not open the artist: {:?}",
             app.actions
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// Scrolled down, the player ends with what plays next, as Spotify's
+    /// does, and keeps the song in a bar at the top; a tap on the bar goes
+    /// back up, and a tap on a song up next plays it from the queue.
+    #[cfg(feature = "demo")]
+    #[test]
+    fn the_player_ends_with_up_next_under_a_sticky_bar() {
+        let (mut app, ctx, root) = demo_phone("phone-player-up-next");
+        app.set_phone_player(true);
+        app.lyrics = Loadable::Loaded(None);
+        let now = app.now_playing().expect("the demo plays a song");
+        let next = app
+            .queue
+            .get()
+            .and_then(|queue| queue.queue.first())
+            .map(|item| item.name().to_owned())
+            .expect("the demo has a queue");
+        for _ in 0..3 {
+            frame(&mut app, &ctx, Vec::new());
+        }
+        let sticky = |output: &egui::FullOutput| {
+            output.shapes.iter().any(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) => text.galley.text() == now.title && text.pos.y < 40.0,
+                _ => false,
+            })
+        };
+        assert!(!sticky(&frame(&mut app, &ctx, Vec::new())), "a bar before scrolling");
+        for _ in 0..4 {
+            swipe(&mut app, &ctx, egui::pos2(200.0, 800.0), 600.0);
+            for _ in 0..20 {
+                frame(&mut app, &ctx, Vec::new());
+            }
+        }
+        let output = frame(&mut app, &ctx, Vec::new());
+        assert!(sticky(&output), "no song in a bar at the top");
+        let shown = text_positions(&output);
+        assert!(shown.contains_key("Up next"), "no Up next card: {shown:?}");
+        assert!(shown.contains_key("Open queue"), "{shown:?}");
+        let row = shown[&next];
+        tap(&mut app, &ctx, row + vec2(4.0, 6.0));
+        assert!(
+            app.actions.iter().any(|action| matches!(
+                action,
+                Action::PlayFromRow { context: crate::model::RowContext::Queue, index: 0, .. }
+            )),
+            "the next song did not play from the queue: {:?}",
+            app.actions
+        );
+        app.actions.clear();
+        tap(&mut app, &ctx, egui::pos2(120.0, 30.0));
+        for _ in 0..30 {
+            frame(&mut app, &ctx, Vec::new());
+        }
+        assert!(
+            !sticky(&frame(&mut app, &ctx, Vec::new())),
+            "a tap on the bar did not go back up"
         );
         let _ = std::fs::remove_dir_all(root);
     }
