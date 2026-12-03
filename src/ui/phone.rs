@@ -1931,6 +1931,84 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "demo")]
+    /// A finger held still at `at` for over a second, then lifted.
+    fn long_press(app: &mut App, ctx: &egui::Context, at: egui::Pos2) {
+        let touch = |phase| egui::Event::Touch {
+            device_id: egui::TouchDeviceId(1),
+            id: egui::TouchId(0),
+            phase,
+            pos: at,
+            force: None,
+        };
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(
+            app,
+            ctx,
+            vec![
+                touch(egui::TouchPhase::Start),
+                egui::Event::PointerMoved(at),
+                button(true),
+            ],
+        );
+        for _ in 0..70 {
+            frame(app, ctx, Vec::new());
+        }
+        frame(
+            app,
+            ctx,
+            vec![
+                touch(egui::TouchPhase::End),
+                button(false),
+                egui::Event::PointerGone,
+            ],
+        );
+        for _ in 0..2 {
+            frame(app, ctx, Vec::new());
+        }
+    }
+
+    /// A finger held on a row of Your Library opens its menu, as in
+    /// Spotify, and does not open the playlist.
+    #[cfg(feature = "demo")]
+    #[test]
+    fn a_long_press_on_a_library_row_opens_its_menu() {
+        let (mut app, ctx, root) = demo_phone("phone-library-long-press");
+        app.open(Page::Library);
+        for action in std::mem::take(&mut app.actions) {
+            app.apply(action, &ctx);
+        }
+        for _ in 0..3 {
+            frame(&mut app, &ctx, Vec::new());
+        }
+        let shown = text_positions(&frame(&mut app, &ctx, Vec::new()));
+        let row = shown
+            .iter()
+            .find(|(words, at)| words.as_str() == "Running 2026" && at.y > 100.0)
+            .map(|(_, at)| *at)
+            .unwrap_or_else(|| panic!("no Running 2026 row: {shown:?}"));
+        app.actions.clear();
+        long_press(&mut app, &ctx, row + vec2(4.0, 6.0));
+        assert!(
+            app.actions
+                .iter()
+                .all(|action| !matches!(action, Action::Open(_))),
+            "the long press opened the playlist: {:?}",
+            app.actions
+        );
+        let open = text_positions(&frame(&mut app, &ctx, Vec::new()));
+        assert!(
+            open.contains_key("Shuffle play"),
+            "no menu after a long press: {open:?}"
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     /// A finger held on a card opens its menu as a sheet across the foot
     /// of the screen, as Spotify's app does; a tap above the sheet closes
     /// it and opens nothing under it.
@@ -2570,46 +2648,52 @@ mod tests {
     #[cfg(feature = "demo")]
     #[test]
     fn a_playlist_names_itself_in_the_bar_once_scrolled() {
-        let (mut app, ctx, root) = demo_phone("phone-playlist-bar");
-        app.open(Page::Home);
-        app.open(Page::Playlist("pl1".into()));
-        for action in std::mem::take(&mut app.actions) {
-            app.apply(action, &ctx);
+        // Liked Songs has a cover hero too and names itself the same way.
+        for (page, name) in [
+            (Page::Playlist("pl1".into()), "Late night focus"),
+            (Page::LikedSongs, "Liked Songs"),
+        ] {
+            let (mut app, ctx, root) = demo_phone(&format!("phone-bar-{name}"));
+            app.open(Page::Home);
+            app.open(page);
+            for action in std::mem::take(&mut app.actions) {
+                app.apply(action, &ctx);
+            }
+            for _ in 0..3 {
+                frame(&mut app, &ctx, Vec::new());
+            }
+            let in_bar = |output: &egui::FullOutput| {
+                output.shapes.iter().any(|clipped| match &clipped.shape {
+                    egui::Shape::Text(text) => {
+                        text.galley.text() == name
+                            && text.pos.y < TOP_BAR_HEIGHT
+                            && text.pos.x > 100.0
+                    }
+                    _ => false,
+                })
+            };
+            assert!(
+                !in_bar(&frame(&mut app, &ctx, Vec::new())),
+                "{name} named before scrolling"
+            );
+            swipe(&mut app, &ctx, egui::pos2(200.0, 700.0), 500.0);
+            for _ in 0..30 {
+                frame(&mut app, &ctx, Vec::new());
+            }
+            assert!(
+                in_bar(&frame(&mut app, &ctx, Vec::new())),
+                "no {name} in the bar"
+            );
+            tap(&mut app, &ctx, egui::pos2(20.0, 24.0));
+            assert!(
+                app.actions
+                    .iter()
+                    .any(|action| matches!(action, Action::Back)),
+                "the back button took no tap: {:?}",
+                app.actions
+            );
+            let _ = std::fs::remove_dir_all(root);
         }
-        for _ in 0..3 {
-            frame(&mut app, &ctx, Vec::new());
-        }
-        let in_bar = |output: &egui::FullOutput| {
-            output.shapes.iter().any(|clipped| match &clipped.shape {
-                egui::Shape::Text(text) => {
-                    text.galley.text() == "Late night focus"
-                        && text.pos.y < TOP_BAR_HEIGHT
-                        && text.pos.x > 100.0
-                }
-                _ => false,
-            })
-        };
-        assert!(
-            !in_bar(&frame(&mut app, &ctx, Vec::new())),
-            "named before scrolling"
-        );
-        swipe(&mut app, &ctx, egui::pos2(200.0, 700.0), 500.0);
-        for _ in 0..30 {
-            frame(&mut app, &ctx, Vec::new());
-        }
-        assert!(
-            in_bar(&frame(&mut app, &ctx, Vec::new())),
-            "no name in the bar"
-        );
-        tap(&mut app, &ctx, egui::pos2(20.0, 24.0));
-        assert!(
-            app.actions
-                .iter()
-                .any(|action| matches!(action, Action::Back)),
-            "the back button took no tap: {:?}",
-            app.actions
-        );
-        let _ = std::fs::remove_dir_all(root);
     }
 
     /// An artist's releases are listed one to a row, as in Spotify's phone

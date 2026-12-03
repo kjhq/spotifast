@@ -103,6 +103,10 @@ pub(super) fn hero(app: &mut App, ui: &mut egui::Ui, hero: Hero<'_>) {
         .thumbnail
         .and_then(|uri| app.softened_covers.texture(ui.ctx(), &art, uri));
     if super::phone::enabled() {
+        // The bar at the top names the page once this name scrolls away.
+        let shown = (app.page().clone(), hero.title.to_owned());
+        ui.ctx()
+            .data_mut(|data| data.insert_temp(super::HERO_TITLE_ID.into(), shown));
         // Spotify's phone pages: a large cover in the middle, and the name
         // and the rest under it.
         ui.add_space(4.0);

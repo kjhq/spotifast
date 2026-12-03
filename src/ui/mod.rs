@@ -493,7 +493,8 @@ pub(crate) fn page_panel(app: &mut App, ui: &mut egui::Ui, phone: bool) {
         });
 }
 
-/// A playlist's, album's or podcast's bar on the phone fills with its
+/// The bar of a page with a cover (playlist, album, Liked Songs, radio,
+/// podcast) on the phone fills with its
 /// colour and shows its name once the name under the cover has scrolled
 /// away, as Spotify's does. Drawn before the back button, from the
 /// previous frame's scroll.
@@ -505,24 +506,16 @@ fn collection_bar(
     scrolled: f32,
     tint: Option<Color32>,
 ) {
-    let title = match page {
-        Page::Playlist(id) => app
-            .playlist_pages
-            .get(id)
-            .and_then(|page| page.playlist.get())
-            .map(|playlist| playlist.name.clone()),
-        Page::Album(id) => app
-            .album_pages
-            .get(id)
-            .and_then(|page| page.album.get())
-            .map(|album| album.name.clone()),
-        Page::Show(id) => app
-            .show_pages
-            .get(id)
-            .and_then(|page| page.show.get())
-            .map(|show| show.name.clone()),
-        _ => return,
+    // The name the page's cover hero drew last frame, for this page only.
+    let Some(title) = ui
+        .ctx()
+        .data(|data| data.get_temp::<(Page, String)>(HERO_TITLE_ID.into()))
+        .filter(|(shown, _)| shown == page)
+        .map(|(_, title)| title)
+    else {
+        return;
     };
+    let title = Some(title);
     // The cover is as the phone's hero sizes it; its name sits under it.
     let width = panel.width() - 2.0 * phone::PAGE_PADDING;
     let cover = (width * 0.62).min(280.0);
@@ -534,6 +527,10 @@ fn collection_bar(
         phone::set_top_colour(ui.ctx(), under.lerp_to_gamma(fill, solid));
     }
 }
+
+/// The page whose cover hero was drawn last and its name, for the phone's
+/// bar.
+pub(crate) const HERO_TITLE_ID: &str = "phone-hero-title";
 
 /// Where the page last drawn and whether it was wider than its screen.
 pub(crate) const PAGE_OVERFLOW_ID: &str = "page-overflow";

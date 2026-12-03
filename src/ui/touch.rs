@@ -60,9 +60,22 @@ pub fn prime(raw_input: &mut egui::RawInput, primed: &mut bool) {
     );
 }
 
+/// How long a finger rests before it counts as a long press, in seconds:
+/// Android's own 400 to 500 ms, not egui's 0.8 s, which felt like a tap
+/// that never came.
+const LONG_PRESS: f64 = 0.5;
+
 /// Follows the finger for this frame. Call once per frame before anything
 /// asks [`axis`].
 pub fn update(ctx: &Context) {
+    if ctx.options(|options| options.input_options.max_click_duration) != LONG_PRESS {
+        ctx.options_mut(|options| options.input_options.max_click_duration = LONG_PRESS);
+    }
+    // A resting finger sends no events, so without a frame now and then
+    // egui never sees it held long enough and the lift reads as a tap.
+    if ctx.input(|input| input.any_touches() && input.pointer.primary_down()) {
+        ctx.request_repaint_after(std::time::Duration::from_millis(50));
+    }
     let (down, origin, at) = ctx.input(|input| {
         (
             input.pointer.primary_down(),
@@ -237,6 +250,50 @@ mod tests {
             pressed,
             modifiers: egui::Modifiers::NONE,
         }
+    }
+
+    /// A finger resting on the screen keeps frames coming, so a long press
+    /// is seen while it is held; with nothing down the screen can sleep.
+    #[test]
+    fn a_resting_finger_keeps_frames_coming() {
+        let ctx = Context::default();
+        let delay = |events| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 800.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| update(ui.ctx()),
+            );
+            output.textures_delta.clear();
+            output.viewport_output[&egui::ViewportId::ROOT].repaint_delay
+        };
+        let at = egui::pos2(200.0, 400.0);
+        let touch = |phase| egui::Event::Touch {
+            device_id: egui::TouchDeviceId(1),
+            id: egui::TouchId(0),
+            phase,
+            pos: at,
+            force: None,
+        };
+        for _ in 0..4 {
+            delay(Vec::new());
+        }
+        assert!(delay(Vec::new()) > std::time::Duration::from_secs(1));
+        delay(vec![
+            touch(egui::TouchPhase::Start),
+            egui::Event::PointerMoved(at),
+            press(at, true),
+        ]);
+        assert!(
+            delay(Vec::new()) <= std::time::Duration::from_millis(50),
+            "a held finger let the screen sleep"
+        );
+        assert_eq!(
+            ctx.options(|options| options.input_options.max_click_duration),
+            LONG_PRESS
+        );
     }
 
     #[test]
