@@ -3450,13 +3450,19 @@ mod tests {
             }
             ref other => panic!("no deadline set: {other:?}"),
         }
-        // Its time is up: the music pauses and the timer goes.
+        // The background step wakes for it, as a hidden app draws nothing.
+        assert!(
+            app.next_pass()
+                .is_some_and(|due| due <= std::time::Duration::from_secs(900)),
+            "nothing wakes the app for the timer"
+        );
+        // Its time is up: the music pauses and the timer goes, with no
+        // frame drawn, as on a phone in a pocket.
         assert!(app.believed_playing(), "the demo plays");
         app.sleep_timer = Some(SleepDeadline::At(
             std::time::Instant::now() - std::time::Duration::from_secs(1),
         ));
-        whole(&mut app);
-        whole(&mut app);
+        app.background_frame(&ctx);
         assert!(app.sleep_timer.is_none(), "the timer stayed");
         assert!(!app.believed_playing(), "the music plays on");
 
@@ -3467,7 +3473,7 @@ mod tests {
         let uri = app.now_playing().expect("a song").uri;
         assert!(matches!(&app.sleep_timer, Some(SleepDeadline::EndOf(held)) if *held == uri));
         app.sleep_timer = Some(SleepDeadline::EndOf("spotify:track:before".into()));
-        whole(&mut app);
+        app.background_frame(&ctx);
         assert!(app.sleep_timer.is_none() && !app.believed_playing());
         let _ = std::fs::remove_dir_all(root);
     }

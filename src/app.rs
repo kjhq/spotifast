@@ -11842,13 +11842,14 @@ impl App {
     /// Pauses the music once the sleep timer is up, and asks for a frame
     /// then, which also comes while the phone's screen is off (the media
     /// session's commands wake the app the same way).
-    fn check_sleep_timer(&mut self, ctx: &egui::Context) {
+    /// How long until the sleep timer pauses the music, if one is set.
+    /// Read from the live player, not the frame's copy, so it holds in the
+    /// background too, where no frame is drawn.
+    fn sleep_timer_left(&self) -> Option<Duration> {
         use crate::model::SleepDeadline;
-        let Some(deadline) = &self.sleep_timer else {
-            return;
-        };
-        let now = self.now_playing();
-        let left = match deadline {
+        let deadline = self.sleep_timer.as_ref()?;
+        let now = self.now_playing_live();
+        Some(match deadline {
             SleepDeadline::At(at) => at.saturating_duration_since(Instant::now()),
             SleepDeadline::EndOf(uri) => match &now {
                 // Another song has begun, or this one is about to end.
@@ -11860,9 +11861,13 @@ impl App {
                 )),
                 None => Duration::ZERO,
             },
-        };
-        if !left.is_zero() {
-            ctx.request_repaint_after(left);
+        })
+    }
+
+    /// Pauses the music once the sleep timer runs out. Runs in the
+    /// background step, so a phone in a pocket stops too.
+    fn check_sleep_timer(&mut self) {
+        if self.sleep_timer_left().is_none_or(|left| !left.is_zero()) {
             return;
         }
         self.sleep_timer = None;
@@ -15421,6 +15426,7 @@ impl App {
         #[cfg(target_os = "macos")]
         self.handle_notch_commands();
         self.tick(ctx);
+        self.check_sleep_timer();
         self.note_listening();
         // MilkDrop runs in a child process and can outlive the main window.
         // Poll it before applying actions because its keys produce actions.
@@ -15661,7 +15667,7 @@ impl App {
 
     /// The soonest that playback, a pending play or polling needs the logic
     /// to run again, if any of them does.
-    fn next_pass(&self) -> Option<Duration> {
+    pub(crate) fn next_pass(&self) -> Option<Duration> {
         let playing = self
             .now_playing()
             .is_some_and(|now| now.playing)
@@ -15685,7 +15691,8 @@ impl App {
                     SOLOIST_DEVICE_RETRY.saturating_sub(at.elapsed())
                 })
             });
-        [playing, pending, polling, pushed, soloist]
+        let sleep = self.sleep_timer_left();
+        [playing, pending, polling, pushed, soloist, sleep]
             .into_iter()
             .flatten()
             .min()
@@ -15850,7 +15857,6 @@ impl App {
         let ctx = &ctx;
         self.pixels_per_point = ctx.pixels_per_point();
         self.refresh_frame_now();
-        self.check_sleep_timer(ctx);
         self.apply_theme(ctx);
         let autoscroll_on = crate::autoscroll::enabled(self.settings.middle_click_autoscroll);
         self.autoscroll.begin(ctx, autoscroll_on);

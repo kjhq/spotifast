@@ -299,6 +299,8 @@ extern "system" fn Java_dev_kjhq_spotifast_PlaybackService_nativeCommand(
     if let Some(wake) = wake {
         wake();
     }
+    // A hidden app draws no frames to read the inbox in: wake its loop.
+    crate::android::wake_hidden();
 }
 
 #[cfg(test)]

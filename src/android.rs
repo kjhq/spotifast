@@ -6,7 +6,17 @@
 //! storage, which only this app can read.
 
 use crate::{app, backend, paths, settings};
+use eframe::UserEvent;
+use fastframe_shell::{HEADLESS_TICK, Headless, Resident as _};
+use std::cell::{OnceCell, RefCell};
+use std::rc::Rc;
+use std::sync::{Mutex, PoisonError};
+use std::time::Instant;
+use winit::application::ApplicationHandler;
+use winit::event::{DeviceEvent, DeviceId, StartCause, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::platform::android::activity::AndroidApp;
+use winit::window::WindowId;
 
 /// Called by GameActivity on its own thread once the activity is created.
 #[unsafe(no_mangle)]
@@ -79,16 +89,28 @@ fn run(android: AndroidApp) -> eframe::Result<()> {
         app.search.results = crate::model::Loadable::NotLoaded;
     }
     let keyboard = android.clone();
+    let event_loop = {
+        use winit::platform::android::EventLoopBuilderExtAndroid as _;
+        EventLoop::<UserEvent>::with_user_event()
+            .with_android_app(android.clone())
+            .build()?
+    };
+    *WAKE.lock().unwrap_or_else(PoisonError::into_inner) = Some(event_loop.create_proxy());
     let native = eframe::NativeOptions {
         android_app: Some(android),
         renderer: eframe::Renderer::Glow,
         ..Default::default()
     };
-    eframe::run_native(
+    let app = Rc::new(RefCell::new(app));
+    let ctx = Rc::new(OnceCell::new());
+    let shared = (Rc::clone(&app), Rc::clone(&ctx));
+    let eframe = eframe::create_native(
         "Spotifast",
         native,
         Box::new(move |cc| {
-            app.attach(&cc.egui_ctx);
+            let (app, ctx) = shared;
+            app.borrow_mut().attach(&cc.egui_ctx);
+            let _ = ctx.set(cc.egui_ctx.clone());
             Ok(Box::new(Phone {
                 app,
                 android: keyboard,
@@ -104,7 +126,127 @@ fn run(android: AndroidApp) -> eframe::Result<()> {
                 navigation_colour: None,
             }))
         }),
-    )
+        &event_loop,
+    );
+    let mut handler = KeepAwake {
+        eframe,
+        app,
+        ctx,
+        hidden: false,
+        next: Instant::now(),
+    };
+    event_loop.run_app(&mut handler)?;
+    Ok(())
+}
+
+/// Wakes [`KeepAwake`]'s loop at once, from any thread. eframe passes on
+/// a repaint only while a window exists, so this is the hidden app's own.
+static WAKE: Mutex<Option<EventLoopProxy<UserEvent>>> = Mutex::new(None);
+
+/// Marks [`WAKE`]'s events. No egui pass ever has this number, so eframe
+/// would ignore one, and [`KeepAwake`] keeps them from it anyway.
+const WAKE_MARK: u64 = u64::MAX;
+
+/// Runs the hidden app's background step now: the lock screen, the
+/// notification or a headset asked for something.
+pub(crate) fn wake_hidden() {
+    let wake = WAKE.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(proxy) = wake.as_ref() {
+        let _ = proxy.send_event(UserEvent::RequestRepaint {
+            viewport_id: egui::ViewportId::ROOT,
+            when: Instant::now(),
+            cumulative_pass_nr: WAKE_MARK,
+        });
+    }
+}
+
+/// eframe's loop, plus the app's background step while Android has taken
+/// the window away (another app in front, the screen off). eframe runs no
+/// app logic without a window, so until the app came back the lock screen's
+/// buttons did nothing, the notification kept the old song and the sleep
+/// timer never fired. The step runs as the desktop's tray loop runs it:
+/// whenever woken, and when the app's next pass is due.
+struct KeepAwake<'a> {
+    eframe: eframe::EframeWinitApplication<'a>,
+    app: Rc<RefCell<app::App>>,
+    ctx: Rc<OnceCell<egui::Context>>,
+    /// Between Android's Suspended and Resumed: no window, no frames.
+    hidden: bool,
+    /// When the hidden app's next background step is due.
+    next: Instant,
+}
+
+impl KeepAwake<'_> {
+    /// While hidden, runs the background step if `woken` or due, then
+    /// sleeps until the next one.
+    fn tick(&mut self, event_loop: &ActiveEventLoop, woken: bool) {
+        if !self.hidden {
+            return;
+        }
+        let Some(ctx) = self.ctx.get() else {
+            return;
+        };
+        if woken || Instant::now() >= self.next {
+            let wait = match self.app.borrow_mut().headless_frame(ctx) {
+                Headless::WaitFor(wait) => wait,
+                Headless::Wait | Headless::Show | Headless::Quit => HEADLESS_TICK,
+            };
+            self.next = Instant::now() + wait;
+        }
+        event_loop.set_control_flow(ControlFlow::WaitUntil(self.next));
+    }
+}
+
+impl ApplicationHandler<UserEvent> for KeepAwake<'_> {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        self.hidden = false;
+        self.eframe.resumed(event_loop);
+    }
+
+    fn suspended(&mut self, event_loop: &ActiveEventLoop) {
+        self.eframe.suspended(event_loop);
+        self.hidden = true;
+        self.next = Instant::now();
+    }
+
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        self.eframe.window_event(event_loop, id, event);
+    }
+
+    fn new_events(&mut self, event_loop: &ActiveEventLoop, cause: StartCause) {
+        self.eframe.new_events(event_loop, cause);
+    }
+
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
+        if matches!(
+            event,
+            UserEvent::RequestRepaint {
+                cumulative_pass_nr: WAKE_MARK,
+                ..
+            }
+        ) {
+            self.tick(event_loop, true);
+            return;
+        }
+        self.eframe.user_event(event_loop, event);
+    }
+
+    fn device_event(&mut self, event_loop: &ActiveEventLoop, id: DeviceId, event: DeviceEvent) {
+        self.eframe.device_event(event_loop, id, event);
+    }
+
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        self.eframe.about_to_wait(event_loop);
+        self.tick(event_loop, false);
+    }
+
+    fn exiting(&mut self, event_loop: &ActiveEventLoop) {
+        self.eframe.exiting(event_loop);
+    }
+
+    fn memory_warning(&mut self, event_loop: &ActiveEventLoop) {
+        self.eframe.memory_warning(event_loop);
+    }
 }
 
 /// Config, state and cache in the app's private storage.
@@ -306,7 +448,9 @@ pub(crate) fn share(text: &str) {
 
 /// The eframe adapter: the App's background work, then its frame.
 struct Phone {
-    app: app::App,
+    /// Shared with [`KeepAwake`], which runs its background step while
+    /// Android has taken the window away.
+    app: Rc<RefCell<app::App>>,
     android: AndroidApp,
     /// The keyboard's text as last read, while a text field has focus.
     typed: Option<String>,
@@ -347,7 +491,7 @@ impl Phone {
         }
         self.font_read = Some(now);
         if crate::theme::set_text_scale(font_scale()) {
-            crate::theme::apply(ctx, &self.app.palette);
+            crate::theme::apply(ctx, &self.app.borrow().palette);
             ctx.request_repaint();
         }
     }
@@ -461,7 +605,7 @@ impl eframe::App for Phone {
     /// colour about 12% toward white.
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
         // The page's own colour, as the keyboard slides away over it.
-        let mut colour = self.app.palette.window.to_normalized_gamma_f32();
+        let mut colour = self.app.borrow().palette.window.to_normalized_gamma_f32();
         colour[3] = 1.0;
         colour
     }
@@ -491,14 +635,14 @@ impl eframe::App for Phone {
         // Android's back button or gesture arrives as the browser's Back key.
         let back =
             ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::BrowserBack));
-        if back && !self.app.back_pressed(ctx) {
+        if back && !self.app.borrow_mut().back_pressed(ctx) {
             leave_to_background();
         }
-        self.app.background_frame(ctx);
+        self.app.borrow_mut().background_frame(ctx);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        self.app.frame_ui(ui);
+        self.app.borrow_mut().frame_ui(ui);
         // egui keeps copies in a clipboard of its own on Android; the
         // phone's is where other apps look.
         let copied: Vec<String> = ui.ctx().output(|output| {
@@ -520,7 +664,7 @@ impl eframe::App for Phone {
             self.bar_colour = Some(colour);
             set_status_bar_colour(colour);
         }
-        let foot = self.app.palette.window;
+        let foot = self.app.borrow().palette.window;
         if self.navigation_colour != Some(foot) {
             self.navigation_colour = Some(foot);
             set_navigation_bar_colour(foot);
