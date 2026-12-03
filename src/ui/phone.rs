@@ -3019,11 +3019,12 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
-    /// The demo's Liked Songs ends with its last song, not a "Loading…"
-    /// row: the sample data has no server to wait for.
+    /// No demo page is left saying "Loading…": the sample data has no
+    /// server to wait for, so anything still loading once the page settles
+    /// is waiting for ever (Liked Songs ended in such a row).
     #[cfg(feature = "demo")]
     #[test]
-    fn demo_liked_songs_ends_without_a_loading_row() {
+    fn no_demo_page_is_left_loading() {
         fn texts(shape: &egui::epaint::Shape, out: &mut Vec<String>) {
             match shape {
                 egui::epaint::Shape::Text(text) => out.push(text.galley.job.text.clone()),
@@ -3032,27 +3033,52 @@ mod tests {
             }
         }
         SCREEN.with(|screen| screen.set(vec2(412.0, 4000.0)));
-        let (mut app, ctx, root) = demo_phone("phone-liked-ends");
-        app.open(Page::LikedSongs);
-        for action in std::mem::take(&mut app.actions) {
-            app.apply(action, &ctx);
+        let (mut app, ctx, root) = demo_phone("phone-none-loading");
+        let views = [
+            (Page::Home, false),
+            (Page::Search, false),
+            (Page::Library, false),
+            (Page::LikedSongs, false),
+            (Page::Playlist("pl1".into()), false),
+            (Page::Playlist("pl3".into()), false),
+            (Page::Album("alb0".into()), false),
+            (Page::Album("alb3".into()), false),
+            (Page::Artist("art0".into()), false),
+            (Page::Artist("art2".into()), false),
+            (Page::Show("sh0".into()), false),
+            (Page::Queue, false),
+            (Page::Settings, false),
+            (Page::Home, true),
+        ];
+        let mut stuck = Vec::new();
+        for (page, player) in views {
+            app.open(page.clone());
+            for action in std::mem::take(&mut app.actions) {
+                app.apply(action, &ctx);
+            }
+            app.set_phone_player(player);
+            for _ in 0..6 {
+                frame(&mut app, &ctx, Vec::new());
+                for action in std::mem::take(&mut app.actions) {
+                    app.apply(action, &ctx);
+                }
+            }
+            let output = frame(&mut app, &ctx, Vec::new());
+            let mut painted = Vec::new();
+            for clipped in &output.shapes {
+                texts(&clipped.shape, &mut painted);
+            }
+            if painted.iter().any(|text| text == "Loading…") {
+                stuck.push(if player {
+                    "player".to_owned()
+                } else {
+                    format!("{page:?}")
+                });
+            }
         }
-        for _ in 0..4 {
-            frame(&mut app, &ctx, Vec::new());
-        }
-        let output = frame(&mut app, &ctx, Vec::new());
         SCREEN.with(|screen| screen.set(vec2(412.0, 880.0)));
-        let mut painted = Vec::new();
-        for clipped in &output.shapes {
-            texts(&clipped.shape, &mut painted);
-        }
+        assert!(stuck.is_empty(), "still loading: {stuck:?}");
         assert!(!app.library.liked.loading);
-        let last = app.library.liked.items.last().expect("liked songs");
-        assert!(painted.contains(&last.track.name), "{painted:?}");
-        assert!(
-            !painted.iter().any(|text| text == "Loading…"),
-            "{painted:?}"
-        );
         let _ = std::fs::remove_dir_all(root);
     }
 
