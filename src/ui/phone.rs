@@ -738,8 +738,9 @@ pub(crate) fn floating_top_bar(
     let photo = page.width() * 0.75;
     let solid = ((scrolled - (photo - 2.0 * TOP_BAR_HEIGHT)) / TOP_BAR_HEIGHT).clamp(0.0, 1.0);
     let fill = solid_bar(ui, &palette, bar, solid, title, tint);
-    // The status bar above takes the photo's colour, then the bar's.
-    set_top_colour(ui.ctx(), fill);
+    // The status bar above takes the page's colour, which the photo's top
+    // fades into, then the bar's as it fills.
+    set_top_colour(ui.ctx(), palette.window.lerp_to_gamma(fill, solid));
     // A dark disc keeps the arrow readable on a pale photo.
     let button = Rect::from_center_size(
         pos2(bar.left() + PAGE_PADDING + 10.0, bar.center().y),

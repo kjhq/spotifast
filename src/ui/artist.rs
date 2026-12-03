@@ -537,6 +537,15 @@ fn phone_header(
         Icon::User,
         Some(&art),
     );
+    // The photo's top fades into the status bar's colour, so the bar and
+    // the photo meet without a seam, and the back button reads on any photo.
+    let fade = 72.0_f32.min(height * 0.3);
+    widgets::paint_vertical_gradient(
+        ui,
+        Rect::from_min_size(rect.min, vec2(rect.width(), fade)),
+        palette.window,
+        Color32::TRANSPARENT,
+    );
     // The name reads white on any photo over a darkened foot.
     let foot = Rect::from_min_max(pos2(rect.left(), rect.top() + height * 0.45), rect.max);
     widgets::paint_vertical_gradient(
