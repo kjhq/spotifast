@@ -6144,6 +6144,15 @@ mod tests {
                 },
             );
             output.textures_delta.clear();
+            // As the app does after drawing: the draft's edits come back as
+            // actions. The rest stay for the checks below.
+            for action in std::mem::take(&mut app.actions) {
+                if matches!(action, Action::PlaylistDraft { .. }) {
+                    app.apply(action, &ctx);
+                } else {
+                    app.actions.push(action);
+                }
+            }
             output
         };
         for _ in 0..3 {
@@ -6180,7 +6189,36 @@ mod tests {
             name.starts_with("My playlist #"),
             "no name filled in: {name:?}"
         );
-        run(&mut app, vec![egui::Event::Text("Road songs".into())]);
+        let suggested = name.clone();
+        // Drawing leaves the app's dialog alone; the typed name reaches it
+        // as an action.
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(412.0, 880.0))),
+                events: vec![egui::Event::Text("Road songs".into())],
+                ..Default::default()
+            },
+            |ui| {
+                show(&mut app, ui);
+                super::super::dialogs::show(&mut app, ui.ctx());
+            },
+        );
+        output.textures_delta.clear();
+        assert!(
+            matches!(&app.dialog, Some(crate::model::Dialog::CreatePlaylist { name, .. }) if *name == suggested),
+            "the view wrote into the dialog"
+        );
+        let draft = app
+            .actions
+            .iter()
+            .position(|action| matches!(action, Action::PlaylistDraft { name, .. } if name == "Road songs"))
+            .expect("no draft sent");
+        let action = app.actions.remove(draft);
+        app.apply(action, &ctx);
+        assert!(
+            matches!(&app.dialog, Some(crate::model::Dialog::CreatePlaylist { name, .. }) if name == "Road songs"),
+            "the draft did not reach the dialog"
+        );
         // Back puts the keyboard away (the field lets go); the field must
         // not take it straight back, or the keyboard never goes.
         assert!(ctx.text_edit_focused(), "the name field is not focused");

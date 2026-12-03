@@ -1324,6 +1324,12 @@ pub enum Action {
     },
     ShowDialog(Dialog),
     CloseDialog,
+    /// The name and public switch typed so far into the open Create
+    /// playlist dialog.
+    PlaylistDraft {
+        name: String,
+        public: bool,
+    },
     CreatePlaylist {
         name: String,
         public: bool,

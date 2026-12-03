@@ -623,6 +623,20 @@ fn phone_create_playlist(app: &mut App, ctx: &egui::Context) {
     let screen = ctx.content_rect();
     let mut create = false;
     let mut cancel = false;
+    // The view edits a copy of the draft; changes go back to the app as an
+    // action, applied after drawing.
+    let Some(Dialog::CreatePlaylist {
+        name: draft_name,
+        public: draft_public,
+        add_uris,
+    }) = &app.dialog
+    else {
+        return;
+    };
+    let mut name = draft_name.clone();
+    let mut public = *draft_public;
+    let (draft_name, draft_public) = (name.clone(), public);
+    let add_uris = add_uris.clone();
     // The status bar continues the screen's grey.
     super::phone::set_top_colour(ctx, palette.surface_hover);
     egui::Modal::new(egui::Id::new("dialog"))
@@ -649,14 +663,6 @@ fn phone_create_playlist(app: &mut App, ctx: &egui::Context) {
                 area = area.scroll_source(super::touch::vertical_source(ui.ctx()));
             }
             area.show(ui, |ui| {
-                let Some(Dialog::CreatePlaylist {
-                    name,
-                    public,
-                    add_uris,
-                }) = &mut app.dialog
-                else {
-                    return;
-                };
                 let side = 24.0;
                 let inner = screen.width() - 2.0 * side;
                 // The space above shrinks before the form has to scroll.
@@ -679,7 +685,7 @@ fn phone_create_playlist(app: &mut App, ctx: &egui::Context) {
                         super::widgets::text_edit(
                             ui,
                             locale,
-                            egui::TextEdit::singleline(name)
+                            egui::TextEdit::singleline(&mut name)
                                 .id(egui::Id::new("playlist-name"))
                                 .hint_text(
                                     egui::RichText::new(gettext(locale, "My playlist"))
@@ -725,7 +731,7 @@ fn phone_create_playlist(app: &mut App, ctx: &egui::Context) {
                     .x;
                 ui.horizontal(|ui| {
                     ui.add_space(((screen.width() - words - 52.0) / 2.0).max(side));
-                    super::widgets::switch(ui, &palette, &label, public);
+                    super::widgets::switch(ui, &palette, &label, &mut public);
                     theme::text(ui, label.as_ref(), theme::regular(14.0), palette.text);
                 });
                 if !add_uris.is_empty() {
@@ -789,21 +795,16 @@ fn phone_create_playlist(app: &mut App, ctx: &egui::Context) {
         });
     if cancel {
         app.actions.push(Action::CloseDialog);
+        return;
     }
-    if create
-        && !busy
-        && let Some(Dialog::CreatePlaylist {
-            name,
-            public,
-            add_uris,
-        }) = &app.dialog
-        && !name.trim().is_empty()
-    {
+    if create && !busy && !name.trim().is_empty() {
         app.actions.push(Action::CreatePlaylist {
             name: name.trim().to_string(),
-            public: *public,
-            add_uris: add_uris.clone(),
+            public,
+            add_uris,
         });
+    } else if name != draft_name || public != draft_public {
+        app.actions.push(Action::PlaylistDraft { name, public });
     }
 }
 

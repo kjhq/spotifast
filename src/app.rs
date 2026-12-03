@@ -14225,6 +14225,17 @@ impl App {
                 }
                 self.dialog = Some(dialog);
             }
+            Action::PlaylistDraft { name, public } => {
+                if let Some(Dialog::CreatePlaylist {
+                    name: draft_name,
+                    public: draft_public,
+                    ..
+                }) = &mut self.dialog
+                {
+                    *draft_name = name;
+                    *draft_public = public;
+                }
+            }
             Action::CloseDialog => {
                 if matches!(self.dialog, Some(Dialog::PersonalAppIntro)) {
                     self.intro_answered(jiff::Timestamp::now());
