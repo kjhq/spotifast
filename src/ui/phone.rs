@@ -2373,6 +2373,61 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    /// The device list is a sheet across the foot of the screen over a
+    /// dimmed page, as Spotify's is: this phone named as such, a tap to
+    /// connect, and no computer's audio output picker.
+    #[cfg(feature = "demo")]
+    #[test]
+    fn the_device_list_is_a_sheet_at_the_foot() {
+        let (mut app, ctx, root) = demo_phone("phone-devices");
+        app.local_ready = true;
+        app.local_device_id = Some("local-demo".into());
+        app.show_devices = true;
+        // The list is drawn with the app's other popups, after the page.
+        let with_popup = |app: &mut App| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(412.0, 880.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    show(app, ui);
+                    super::super::devices::popup(app, ui.ctx());
+                },
+            );
+            output.textures_delta.clear();
+            output
+        };
+        for _ in 0..3 {
+            with_popup(&mut app);
+        }
+        let shown = text_positions(&with_popup(&mut app));
+        let title = shown
+            .get("Connect to a device")
+            .unwrap_or_else(|| panic!("no device sheet: {shown:?}"));
+        assert!(
+            title.x < 40.0,
+            "the sheet does not span the screen: {title:?}"
+        );
+        assert!(title.y > 300.0, "the sheet is not at the foot: {title:?}");
+        assert!(shown.contains_key("This phone"), "{shown:?}");
+        assert!(
+            !shown.keys().any(|words| words.contains("this computer")),
+            "{shown:?}"
+        );
+        assert!(!shown.contains_key("Audio output"), "{shown:?}");
+        assert!(
+            shown.contains_key("On your network, tap to connect"),
+            "{shown:?}"
+        );
+        assert_ne!(
+            status_bar_colour(&ctx),
+            Some(app.palette.window),
+            "no dimming"
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     /// Every menu on the phone is a sheet across the whole screen, as
     /// Spotify's are: a menu that sets its own width opened as a narrow
     /// box in a corner. The sort sheet is titled and marks its choice.

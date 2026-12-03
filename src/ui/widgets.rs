@@ -553,7 +553,7 @@ impl PhoneSheet for egui::Popup<'_> {
 
 /// Dims the whole screen under an open sheet and takes its taps, so a tap
 /// beside the sheet only closes it and does not reach the page below.
-fn sheet_scrim(ctx: &egui::Context) {
+pub(super) fn sheet_scrim(ctx: &egui::Context) {
     let screen = ctx.content_rect();
     let area = egui::Area::new(egui::Id::new("phone-sheet-scrim"))
         .order(egui::Order::Middle)
@@ -570,7 +570,7 @@ fn sheet_scrim(ctx: &egui::Context) {
 }
 
 /// The phone's menu sheet, rounded at the top.
-fn sheet_frame(palette: &Palette) -> egui::Frame {
+pub(super) fn sheet_frame(palette: &Palette) -> egui::Frame {
     egui::Frame::new()
         .fill(if palette.dark {
             Color32::from_rgb(0x28, 0x28, 0x28)
