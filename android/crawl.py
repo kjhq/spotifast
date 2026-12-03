@@ -138,16 +138,18 @@ class Crawl:
         demo data first, so nothing is sent to or saved from a signed-in
         session that replaced the demo one; and the app (or, in the
         hidden-app check, the shade) must be the window in front, so nothing
-        lands on or is kept from another app. With no process running, a
-        picture raises `LeftApp` and an input waits for a process that
-        proves demo data, or stops the crawl."""
-        if self.live or not self.app_pid:
-            return
-        pid = self.adb("shell", "pidof", PACKAGE).strip()
-        if not pid and op in CAPTURES:
-            raise LeftApp("the app is not running")
-        if pid != self.app_pid:
-            self.ensure_demo()
+        lands on or is kept from another app, live or not. With no process
+        running, a picture raises `LeftApp` and an input waits for a process
+        that proves demo data, or stops the crawl."""
+        if not self.live:
+            if not self.app_pid:
+                # Before the first launch has proved demo data.
+                return
+            pid = self.adb("shell", "pidof", PACKAGE).strip()
+            if not pid and op in CAPTURES:
+                raise LeftApp("the app is not running")
+            if pid != self.app_pid:
+                self.ensure_demo()
         focus = self.focus()
         if (SHADE if self.in_shade else PACKAGE) not in focus:
             raise LeftApp(f"{focus or 'no window'} is in front")
@@ -572,6 +574,13 @@ class Crawl:
                 self.adb("shell", "cmd", "connectivity", "airplane-mode", "disable")
             if zen == "0":
                 self.adb("shell", "cmd", "notification", "set_dnd", "off")
+            # Read back: a setting left changed is said, not assumed fixed.
+            for setting, was in (("airplane_mode_on", airplane), ("zen_mode", zen)):
+                now = self.adb("shell", "settings", "get", "global", setting).strip()
+                if was and now != was:
+                    self.flags.append(
+                        f"**cleanup**: `{setting}` was {was} before the monkey and is {now} after it."
+                    )
         (self.out / f"monkey-{seed}.log").write_text(out)
         if "// CRASH" in out or "// NOT RESPONDING" in out:
             self.flags.append(f"**monkey seed {seed}**: monkey saw a crash or freeze; see monkey-{seed}.log")
@@ -602,14 +611,18 @@ class Crawl:
 
     def bars_disabled(self) -> bool:
         """Whether System UI still holds a disable flag, from the
-        `mDisabled1=0x...` lines of `dumpsys statusbar` (an image that prints
-        none reads as not disabled)."""
+        `mDisabled1=0x...` lines of `dumpsys statusbar`. An image that
+        prints none cannot be checked, which the notes say."""
+        seen = False
         for line in self.adb("shell", "dumpsys", "statusbar", timeout=20).splitlines():
             for field in line.split():
                 if field.startswith(("mDisabled1=", "mDisabled2=")):
+                    seen = True
                     value = field.split("=", 1)[1]
                     if value not in ("0", "0x0", "0x00000000"):
                         return True
+        if not seen:
+            self.notes.append("cleanup: this image's `dumpsys statusbar` shows no disable flags to check.")
         return False
 
     # Report ------------------------------------------------------------------
@@ -721,6 +734,13 @@ def main() -> int:
     finally:
         if keyboard and keyboard != "null":
             crawl.adb("shell", "ime", "set", keyboard)
+            now = crawl.adb("shell", "settings", "get", "secure", "default_input_method").strip()
+            if now != keyboard:
+                print(
+                    f"crawl: the keyboard is {now}, not {keyboard} as before; "
+                    f"run `adb -s {crawl.serial} shell ime set {keyboard}`",
+                    file=sys.stderr,
+                )
 
 
 def crawl_all(crawl: Crawl, args: argparse.Namespace) -> int:

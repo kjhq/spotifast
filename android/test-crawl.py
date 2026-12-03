@@ -93,6 +93,7 @@ class FakeDevice(crawl.Crawl):
         # The window in front, and System UI's disable flags.
         self.front = f"{crawl.PACKAGE}/.MainActivity"
         self.statusbar = "  mDisabled1=0x0 mDisabled2=0x0"
+        self.settings = {}
         # Runs when the app is opened, as a launch changes the device.
         self.on_open = lambda: None
         # Runs after each agent-device command, as the device answers it.
@@ -108,6 +109,8 @@ class FakeDevice(crawl.Crawl):
             return self.media
         if args[:3] == ("shell", "dumpsys", "window"):
             return f"  mCurrentFocus=Window{{1 u0 {self.front}}}"
+        if args[:4] == ("shell", "settings", "get", "global"):
+            return self.settings.get(args[4], "") + "\n"
         if args[:3] == ("shell", "dumpsys", "statusbar"):
             return self.statusbar
         if args[:1] == ("shell",) and len(args) == 2 and "echo rc=$?" in args[1]:
@@ -223,6 +226,39 @@ class DemoLaunchTest(unittest.TestCase):
         with self.assertRaises(crawl.LeftApp):
             device.guard("key")
         self.assertEqual(device.sent, [])
+
+    def test_a_live_crawl_still_needs_the_app_in_front(self):
+        device = FakeDevice([])
+        device.live = True
+        device.front = "com.android.chrome/.Main"
+        with self.assertRaises(crawl.LeftApp):
+            device.ad("back", "--system")
+        with self.assertRaises(crawl.LeftApp):
+            device.ad("screenshot", "x.png")
+        self.assertEqual(device.sent, [])
+        device.front = f"{crawl.PACKAGE}/.MainActivity"
+        device.ad("back", "--system")
+        self.assertEqual(device.sent, [("back", "--system")])
+
+    def test_a_setting_the_cleanup_could_not_put_back_is_reported(self):
+        device = self.demo_device()
+        out = tempfile.TemporaryDirectory()
+        self.addCleanup(out.cleanup)
+        device.out = Path(out.name)
+        device.shot = lambda name: None
+        device.settings = {"airplane_mode_on": "0", "zen_mode": "0"}
+
+        original = device.adb
+
+        def adb(*args, timeout=60):
+            if args[:2] == ("shell", "monkey"):
+                device.settings["airplane_mode_on"] = "1"
+            return original(*args, timeout=timeout)
+
+        device.adb = adb
+        device.monkey(10, 7)
+        self.assertTrue(any("airplane_mode_on" in flag for flag in device.flags), device.flags)
+        self.assertFalse(any("zen_mode" in flag for flag in device.flags), device.flags)
 
     def test_bars_left_disabled_are_reported(self):
         device = self.demo_device()

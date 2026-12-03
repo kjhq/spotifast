@@ -3681,11 +3681,30 @@ mod tests {
         ));
         app.background_frame(&ctx);
         assert!(app.sleep_pause_check.is_some(), "no check that it paused");
+        assert_eq!(
+            app.sleep_pause_check
+                .as_ref()
+                .and_then(|(_, _, song)| song.clone()),
+            app.now_playing().map(|now| now.uri),
+            "the check does not know the song it paused"
+        );
         app.apply(Action::TogglePlay, &ctx);
         assert!(app.believed_playing());
+        let song = app.now_playing().map(|now| now.uri);
+        // Another song playing by then was started after the pause: the
+        // listener's, left alone.
         app.sleep_pause_check = Some((
             std::time::Instant::now() - std::time::Duration::from_secs(1),
             app.target(),
+            Some("spotify:track:another".into()),
+        ));
+        app.background_frame(&ctx);
+        assert!(app.believed_playing(), "the check paused a newer song");
+        assert!(app.sleep_pause_check.is_none());
+        app.sleep_pause_check = Some((
+            std::time::Instant::now() - std::time::Duration::from_secs(1),
+            app.target(),
+            song,
         ));
         app.background_frame(&ctx);
         assert!(
@@ -3701,6 +3720,7 @@ mod tests {
         app.sleep_pause_check = Some((
             std::time::Instant::now() - std::time::Duration::from_secs(1),
             crate::app::Target::Remote(Some("another-device".into())),
+            app.now_playing().map(|now| now.uri),
         ));
         app.background_frame(&ctx);
         assert!(app.believed_playing(), "the check paused another device");
@@ -3718,13 +3738,13 @@ mod tests {
         app.apply(Action::TogglePlay, &ctx);
         assert!(app.sleep_pause_check.is_none(), "the resume kept the check");
         // So does a list started on shuffle, or a skip.
-        app.sleep_pause_check = Some((std::time::Instant::now(), app.target()));
+        app.sleep_pause_check = Some((std::time::Instant::now(), app.target(), None));
         app.apply(Action::ShufflePlay("spotify:playlist:pl1".into()), &ctx);
         assert!(
             app.sleep_pause_check.is_none(),
             "a shuffle play kept the check"
         );
-        app.sleep_pause_check = Some((std::time::Instant::now(), app.target()));
+        app.sleep_pause_check = Some((std::time::Instant::now(), app.target(), None));
         app.apply(Action::Next, &ctx);
         assert!(app.sleep_pause_check.is_none(), "a skip kept the check");
         assert!(app.believed_playing());

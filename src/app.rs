@@ -524,6 +524,9 @@ pub struct App {
     /// What a search finds while offline: the sample catalogue. Without
     /// one, an offline search would wait on a Spotify that never answers.
     pub offline_catalogue: Option<crate::api::models::SearchResults>,
+    /// Playlists made without a server: their pages hold their only copy
+    /// of the songs, so the page cache never drops them.
+    made_offline: HashSet<String>,
     /// OS reports network path is available.
     pub network_reachable: bool,
     pub palette: Palette,
@@ -949,9 +952,10 @@ pub struct App {
     /// When the sleep timer pauses the music, if set.
     pub sleep_timer: Option<crate::model::SleepDeadline>,
     /// After the sleep timer paused the music: when to check it did stop,
-    /// as a remote device can refuse the pause, and the device it paused.
-    /// Music by then on another device is the listener's, and left alone.
-    pub(crate) sleep_pause_check: Option<(Instant, Target)>,
+    /// as a remote device can refuse the pause, and the device and song it
+    /// paused. Music by then on another device, or another song, is the
+    /// listener's, and left alone.
+    pub(crate) sleep_pause_check: Option<(Instant, Target, Option<String>)>,
     /// Search was opened to type from another page, so the phone's Back
     /// returns there rather than stopping at the Search tab's tiles.
     pub(crate) search_from_elsewhere: bool,
@@ -1392,6 +1396,7 @@ impl App {
             control_devices_stale: true,
             offline: false,
             offline_catalogue: None,
+            made_offline: HashSet::new(),
             network_reachable: true,
             palette,
             locale,
@@ -1973,8 +1978,9 @@ impl App {
     fn make_offline_playlist(&mut self, name: String, public: bool) {
         let id = (1..)
             .map(|n| format!("made{n}"))
-            .find(|id| !self.playlist_pages.contains_key(id))
+            .find(|id| !self.playlist_pages.contains_key(id) && !self.made_offline.contains(id))
             .unwrap_or_default();
+        self.made_offline.insert(id.clone());
         let playlist = Playlist {
             id: id.clone(),
             uri: format!("spotify:playlist:{id}"),
@@ -4237,6 +4243,7 @@ impl App {
             ..HomeData::default()
         };
         self.playlist_pages.clear();
+        self.made_offline.clear();
         self.album_pages.clear();
         self.hidden_songs.clear();
         self.hidden_songs_revision = self.hidden_songs_revision.wrapping_add(1);
@@ -11054,7 +11061,8 @@ impl App {
         const MAX_RADIO_PAGES: usize = 6;
         const MAX_TRACK_CACHE: usize = 800;
 
-        let mut protected_playlists = HashSet::new();
+        // Those made offline: no server could load their songs again.
+        let mut protected_playlists = self.made_offline.clone();
         for (id, page) in &self.playlist_pages {
             if page.pending_writes > 0 || page.optimistic_snapshot.is_some() {
                 protected_playlists.insert(id.clone());
@@ -11958,7 +11966,7 @@ impl App {
         let check = self
             .sleep_pause_check
             .as_ref()
-            .map(|(at, _)| at.saturating_duration_since(Instant::now()));
+            .map(|(at, _, _)| at.saturating_duration_since(Instant::now()));
         match (self.sleep_deadline_left(), check) {
             (Some(left), Some(check)) => Some(left.min(check)),
             (left, check) => left.or(check),
@@ -12021,11 +12029,12 @@ impl App {
         if self
             .sleep_pause_check
             .as_ref()
-            .is_some_and(|(at, _)| *at <= Instant::now())
-            && let Some((_, paused)) = self.sleep_pause_check.take()
+            .is_some_and(|(at, _, _)| *at <= Instant::now())
+            && let Some((_, paused, song)) = self.sleep_pause_check.take()
             && self.sleep_timer.is_none()
             && self.believed_playing()
             && self.target() == paused
+            && self.now_playing().map(|now| now.uri) == song
         {
             self.toggle_play();
         }
@@ -12041,8 +12050,9 @@ impl App {
             // A device the Web API names without an id cannot be told apart
             // from the next one, so only a known target gets the second look.
             let target = self.target();
+            let song = self.now_playing().map(|now| now.uri);
             self.sleep_pause_check = (target != Target::Remote(None))
-                .then(|| (Instant::now() + SLEEP_PAUSE_CHECK, target));
+                .then(|| (Instant::now() + SLEEP_PAUSE_CHECK, target, song));
         }
     }
 
@@ -31336,6 +31346,50 @@ mod tests {
             name, "Fresh",
             "reused revision 0 must not keep the old rows"
         );
+    }
+
+    #[test]
+    fn a_playlist_made_offline_outlives_the_page_cache() {
+        let mut app = headless_app();
+        app.offline = true;
+        app.offline_catalogue = Some(crate::api::models::SearchResults::default());
+        store_track(&mut app, "song");
+        let ctx = egui::Context::default();
+        app.actions.push(Action::CreatePlaylist {
+            name: "Made here".into(),
+            public: false,
+            add_uris: vec!["spotify:track:song".into()],
+        });
+        app.apply_actions(&ctx);
+        let made = app
+            .made_offline
+            .iter()
+            .next()
+            .cloned()
+            .expect("no playlist made");
+        assert_eq!(app.playlist_pages[&made].items.items.len(), 1);
+        // Gone from it, and many other playlists opened since, each newer.
+        app.actions.push(Action::Open(Page::Home));
+        app.apply_actions(&ctx);
+        assert_eq!(app.page(), &Page::Home);
+        app.page_used.insert(
+            Page::Playlist(made.clone()),
+            Instant::now() - Duration::from_secs(600),
+        );
+        for n in 0..30 {
+            let id = format!("other{n}");
+            app.playlist_pages
+                .insert(id.clone(), PlaylistPage::default());
+            app.page_used.insert(Page::Playlist(id), Instant::now());
+        }
+        app.evict_stale_pages();
+        assert!(
+            app.playlist_pages
+                .get(&made)
+                .is_some_and(|page| page.items.items.len() == 1),
+            "the playlist made offline lost its songs"
+        );
+        assert!(app.playlist_pages.len() < 31, "nothing was evicted");
     }
 
     #[test]
