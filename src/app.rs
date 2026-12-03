@@ -933,6 +933,9 @@ pub struct App {
     /// Context URIs most recently played, newest first: the sidebar's
     /// order. Kept with the session, so it survives a restart.
     pub recent_contexts: Vec<String>,
+    /// Search was opened to type from another page, so the phone's Back
+    /// returns there rather than stopping at the Search tab's tiles.
+    pub(crate) search_from_elsewhere: bool,
     /// What was playing when the app last closed, to resume from cold.
     pub resume_context: Option<String>,
     pub resume_track: Option<String>,
@@ -1614,6 +1617,7 @@ impl App {
             user_name_failures: HashMap::new(),
             user_images: HashMap::new(),
             recent_contexts: session.recent_contexts.clone(),
+            search_from_elsewhere: false,
             resume_context: session.last_context.clone(),
             resume_track: session.last_track.clone(),
             resume_position_ms: session.last_position_ms,
@@ -10651,6 +10655,7 @@ impl App {
         // Opening a page, even the one under it, closes the phone's player.
         self.phone_player_open = false;
         self.queue_over_player = false;
+        self.search_from_elsewhere = false;
         if *self.page() == page {
             self.ensure_loaded(page.clone());
             self.retain_table_rows(&page);
@@ -10878,12 +10883,19 @@ impl App {
             .data_mut(|data| data.remove_temp::<bool>(egui::Id::new(crate::ui::SEARCH_RECENTS_ID)))
             .unwrap_or(false)
         {
-            // The recent searches give way to the tiles.
+            // The recent searches give way to the tiles, or to the page
+            // Search was opened from to type.
+            if self.search_from_elsewhere && self.can_go_back() {
+                self.actions.push(Action::Back);
+            }
         } else if matches!(self.page(), Page::Search)
             && !(self.search.committed.is_empty() && self.search.typed_at.is_none())
         {
             // So do results, as Spotify's back arrow beside the field.
             self.actions.push(Action::LeaveSearch);
+            if self.search_from_elsewhere && self.can_go_back() {
+                self.actions.push(Action::Back);
+            }
         } else if matches!(self.page(), Page::Library)
             && ctx
                 .data(|data| data.get_temp::<bool>(library_search))
@@ -14148,6 +14160,7 @@ impl App {
                 self.search.focus_requested = true;
                 if !matches!(self.page(), Page::Search) {
                     self.open(Page::Search);
+                    self.search_from_elsewhere = true;
                 }
             }
             Action::LoadMore(page) => self.load_more(page),
@@ -26051,6 +26064,54 @@ mod tests {
             "the next Back did not leave the tab: {:?}",
             app.actions
         );
+    }
+
+    /// Search opened to type from another page (a new playlist's "Add to
+    /// this playlist") goes back to that page from its recent searches or
+    /// its results, not to the Search tab's tiles first. From the tab
+    /// itself the recents still give way to the tiles.
+    #[test]
+    fn android_back_from_search_opened_elsewhere_returns_there() {
+        let mut app = test_app("android-back-search-elsewhere");
+        app.user = Some(crate::api::models::User::default());
+        let ctx = egui::Context::default();
+        let recents = egui::Id::new(crate::ui::SEARCH_RECENTS_ID);
+        app.open(Page::Playlist("made1".into()));
+        app.apply(Action::FocusSearch, &ctx);
+        assert!(matches!(app.page(), Page::Search));
+        app.actions.clear();
+        ctx.data_mut(|data| data.insert_temp(recents, true));
+        assert!(app.back_pressed(&ctx));
+        assert!(
+            app.actions
+                .iter()
+                .any(|action| matches!(action, Action::Back)),
+            "Back from the recents stayed on Search: {:?}",
+            app.actions
+        );
+
+        // Results, too.
+        app.open(Page::Playlist("made1".into()));
+        app.apply(Action::FocusSearch, &ctx);
+        app.search.committed = "otomo".into();
+        app.actions.clear();
+        assert!(app.back_pressed(&ctx));
+        assert!(
+            app.actions
+                .iter()
+                .any(|action| matches!(action, Action::Back)),
+            "Back from the results stayed on Search: {:?}",
+            app.actions
+        );
+
+        // From the tab, the recents give way to the tiles.
+        app.search.committed.clear();
+        app.open(Page::Search);
+        app.apply(Action::FocusSearch, &ctx);
+        app.actions.clear();
+        ctx.data_mut(|data| data.insert_temp(recents, true));
+        assert!(app.back_pressed(&ctx));
+        assert!(app.actions.is_empty(), "{:?}", app.actions);
     }
 
     #[test]

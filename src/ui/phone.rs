@@ -973,6 +973,10 @@ fn search_header(app: &mut App, ui: &mut egui::Ui) {
                 ui.memory_mut(|memory| memory.surrender_focus(Id::new("global-search")));
                 ui.data_mut(|data| data.remove::<bool>(Id::new(super::SEARCH_RECENTS_ID)));
                 app.actions.push(Action::LeaveSearch);
+                // Opened to type from another page: back to it, as Back does.
+                if app.search_from_elsewhere && app.can_go_back() {
+                    app.actions.push(Action::Back);
+                }
             }
             let width = ui.available_width() - PAGE_PADDING;
             super::topbar::search_box_styled(app, ui, width, true);
