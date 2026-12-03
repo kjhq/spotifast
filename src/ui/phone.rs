@@ -3019,6 +3019,43 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    /// The demo's Liked Songs ends with its last song, not a "Loading…"
+    /// row: the sample data has no server to wait for.
+    #[cfg(feature = "demo")]
+    #[test]
+    fn demo_liked_songs_ends_without_a_loading_row() {
+        fn texts(shape: &egui::epaint::Shape, out: &mut Vec<String>) {
+            match shape {
+                egui::epaint::Shape::Text(text) => out.push(text.galley.job.text.clone()),
+                egui::epaint::Shape::Vec(shapes) => shapes.iter().for_each(|s| texts(s, out)),
+                _ => {}
+            }
+        }
+        SCREEN.with(|screen| screen.set(vec2(412.0, 4000.0)));
+        let (mut app, ctx, root) = demo_phone("phone-liked-ends");
+        app.open(Page::LikedSongs);
+        for action in std::mem::take(&mut app.actions) {
+            app.apply(action, &ctx);
+        }
+        for _ in 0..4 {
+            frame(&mut app, &ctx, Vec::new());
+        }
+        let output = frame(&mut app, &ctx, Vec::new());
+        SCREEN.with(|screen| screen.set(vec2(412.0, 880.0)));
+        let mut painted = Vec::new();
+        for clipped in &output.shapes {
+            texts(&clipped.shape, &mut painted);
+        }
+        assert!(!app.library.liked.loading);
+        let last = app.library.liked.items.last().expect("liked songs");
+        assert!(painted.contains(&last.track.name), "{painted:?}");
+        assert!(
+            !painted.iter().any(|text| text == "Loading…"),
+            "{painted:?}"
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     /// Every button on every demo page and the player, tapped, and every
     /// row held: whatever opens is a phone sheet across the screen's width
     /// or the account drawer, never a desktop popup beside what opened it.
@@ -4372,6 +4409,29 @@ mod tests {
             sheet.top() < 300.0,
             "the sheet stopped at {sheet:?}, with room above for its items"
         );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// A song's menu leaves out what cannot be done (Play next while
+    /// another speaker plays) instead of a grey row that does nothing.
+    #[cfg(feature = "demo")]
+    #[test]
+    fn a_song_menu_leaves_out_what_cannot_be_done() {
+        let (mut app, ctx, root) = demo_phone("phone-menu-no-grey");
+        assert!(!app.queue_locally_reorderable(), "the demo plays elsewhere");
+        app.open(Page::Playlist("pl1".into()));
+        for _ in 0..4 {
+            frame(&mut app, &ctx, Vec::new());
+        }
+        let shown = text_positions(&frame(&mut app, &ctx, Vec::new()));
+        let song = *shown.get("Rosewood").expect("a song");
+        tap(&mut app, &ctx, egui::pos2(366.0, song.y + 10.0));
+        for _ in 0..6 {
+            frame(&mut app, &ctx, Vec::new());
+        }
+        let menu = text_positions(&frame(&mut app, &ctx, Vec::new()));
+        assert!(menu.contains_key("Add to queue"), "{menu:?}");
+        assert!(!menu.contains_key("Play next"), "{menu:?}");
         let _ = std::fs::remove_dir_all(root);
     }
 

@@ -694,6 +694,11 @@ pub fn menu_item_enabled(
     label: &str,
     enabled: bool,
 ) -> bool {
+    // A phone's menu leaves out what cannot be done, as Spotify's does,
+    // rather than showing a grey row that does nothing under a finger.
+    if !enabled && super::phone::enabled() {
+        return false;
+    }
     menu_item_response(ui, palette, icon, label, enabled, false).1
 }
 

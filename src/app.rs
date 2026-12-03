@@ -2101,6 +2101,70 @@ impl App {
         }
     }
 
+    /// The sample data's speaker, standing in for Spotify's answers: it
+    /// plays the song asked for, pauses, seeks and keeps time, and goes on
+    /// to the next song at the end of one. Without it the demo's player
+    /// went back to the old song after a tap and stopped after a minute.
+    fn demo_speaker(&mut self) {
+        let asked = self
+            .intent_track
+            .as_ref()
+            .map(|intent| (intent.uri.clone(), intent.position_ms));
+        let playing = self.optimistic_playing.map(|(playing, _)| playing);
+        let seek = self
+            .pending_remote_position
+            .filter(|(_, at)| at.elapsed() < OPTIMISTIC_HOLD);
+        let asked_track = asked.as_ref().and_then(|(uri, _)| {
+            crate::util::uri_id(uri).and_then(|id| self.track_cache.get(id).cloned())
+        });
+        let Some(remote) = self.remote.as_mut() else {
+            return;
+        };
+        let state = &mut remote.state;
+        let duration = state.item.as_ref().map_or(0, PlayableItem::duration_ms);
+        let elapsed = remote.received_at.elapsed();
+        if elapsed >= Duration::from_secs(5) {
+            if state.is_playing {
+                let at = state.progress_ms.unwrap_or(0) as u128 + elapsed.as_millis();
+                state.progress_ms = Some(at.min(duration as u128) as u32);
+            }
+            remote.received_at = Instant::now();
+        }
+        if let (Some((uri, position_ms)), Some(track)) = (asked, asked_track)
+            && state.item.as_ref().map(PlayableItem::uri) != Some(uri.as_str())
+        {
+            state.item = Some(PlayableItem::Track(track));
+            state.progress_ms = Some(position_ms);
+            state.is_playing = true;
+            remote.received_at = Instant::now();
+        }
+        if let Some(playing) = playing
+            && playing != state.is_playing
+        {
+            if state.is_playing {
+                let at = state.progress_ms.unwrap_or(0) as u128
+                    + remote.received_at.elapsed().as_millis();
+                state.progress_ms = Some(at.min(duration as u128) as u32);
+            }
+            state.is_playing = playing;
+            remote.received_at = Instant::now();
+        }
+        if let Some((position_ms, at)) = seek {
+            state.progress_ms = Some(position_ms);
+            remote.received_at = at;
+        }
+        let ended = state.is_playing
+            && duration > 0
+            && state.progress_ms.unwrap_or(0) as u128 + remote.received_at.elapsed().as_millis()
+                >= duration as u128;
+        if ended {
+            // Round again if nothing is queued after it.
+            state.progress_ms = Some(0);
+            remote.received_at = Instant::now();
+            self.actions.push(Action::Next);
+        }
+    }
+
     fn remote_fresh(&self) -> Option<&RemoteSnapshot> {
         self.remote
             .as_ref()
@@ -4972,6 +5036,9 @@ impl App {
             }
         }
 
+        if self.offline {
+            self.demo_speaker();
+        }
         if self.is_connected() && !self.offline {
             self.poll_remote_if_due();
             if let Some(due) = self.remote_recheck_at
@@ -15874,7 +15941,8 @@ impl App {
 
 impl App {
     fn ensure_liked_songs(&mut self) {
-        if self.liked_songs.cache_loading || self.liked_songs.refreshing() {
+        // Sample data has every liked song already and no server to ask.
+        if self.offline || self.liked_songs.cache_loading || self.liked_songs.refreshing() {
             return;
         }
         if !self.liked_songs.cache_checked {
@@ -15940,6 +16008,9 @@ impl App {
     }
 
     fn refresh_liked_songs(&mut self) {
+        if self.offline {
+            return;
+        }
         if !self.liked_songs.cache_checked {
             self.ensure_liked_songs();
             return;
@@ -16621,6 +16692,86 @@ mod tests {
             draw(&ctx, &mut app);
         }
         assert_eq!(app.page_scroll.as_ref().map(|at| at.1), Some(300.0));
+    }
+
+    /// The demo's speaker plays the song tapped, keeps time with no
+    /// Spotify to ask, and goes on at the end of a song. Before, a tapped
+    /// song gave way to the old one after six seconds and the player
+    /// stopped after a minute, with Play spinning for ever.
+    #[test]
+    fn the_demo_speaker_plays_what_was_asked_and_keeps_time() {
+        let draw = |ctx: &egui::Context, app: &mut App| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1000.0, 700.0),
+                )),
+                ..Default::default()
+            };
+            app.tick(ctx);
+            for action in std::mem::take(&mut app.actions) {
+                app.apply(action, ctx);
+            }
+            let mut output = ctx.run_ui(input, |ui| app.frame_ui(ui));
+            output.textures_delta.clear();
+        };
+        let mut app = test_app("demo-speaker");
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        crate::demo::populate(&mut app);
+        let tides = app.library.liked.items[1].track.clone();
+        assert_ne!(
+            app.now_playing().map(|now| now.uri),
+            Some(tides.uri.clone())
+        );
+        app.apply(
+            Action::PlayUris {
+                uris: vec![tides.uri.clone()],
+                index: 0,
+            },
+            &ctx,
+        );
+        draw(&ctx, &mut app);
+        // The holds on what was asked run out.
+        let long_ago = Instant::now() - Duration::from_secs(10);
+        if let Some(intent) = app.intent_track.as_mut() {
+            intent.at = long_ago;
+        }
+        if let Some((_, at)) = app.optimistic_playing.as_mut() {
+            *at = long_ago;
+        }
+        draw(&ctx, &mut app);
+        let now = app.now_playing().expect("playing");
+        assert_eq!(now.uri, tides.uri, "the tapped song gave way");
+        assert!(now.playing);
+
+        // A minute and more on, it still plays, further along.
+        app.remote.as_mut().unwrap().received_at = Instant::now() - Duration::from_secs(70);
+        draw(&ctx, &mut app);
+        let now = app.now_playing().expect("playing");
+        assert!(now.playing, "the speaker stopped");
+        assert!(now.position_ms >= 69_000, "{}", now.position_ms);
+
+        // Pause holds.
+        app.apply(Action::TogglePlay, &ctx);
+        draw(&ctx, &mut app);
+        if let Some((_, at)) = app.optimistic_playing.as_mut() {
+            *at = long_ago;
+        }
+        draw(&ctx, &mut app);
+        assert!(!app.now_playing().expect("held").playing, "pause gave way");
+        app.apply(Action::TogglePlay, &ctx);
+        draw(&ctx, &mut app);
+
+        // At the end of the song it goes on rather than stopping.
+        let remote = app.remote.as_mut().unwrap();
+        remote.received_at = Instant::now() - Duration::from_millis(tides.duration_ms.into());
+        remote.state.progress_ms = Some(0);
+        draw(&ctx, &mut app);
+        draw(&ctx, &mut app);
+        let now = app.now_playing().expect("playing");
+        assert!(now.playing);
+        assert!(now.position_ms < 10_000, "{}", now.position_ms);
     }
 
     #[test]
