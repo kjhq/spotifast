@@ -523,13 +523,21 @@ pub fn episode_row(
         .frame(widgets::menu_frame(&palette))
         .phone_sheet(&palette)
         .show_sheet(|ui| widgets::item_menu(ui, app, &item, None, None));
-    if response.double_clicked() {
+    // A double click plays it, and so does activating the row from the
+    // keyboard or a screen reader, which has no double click.
+    if response.double_clicked() || activated(&response) {
         app.actions.push(Action::PlayEpisode {
             uri: episode.uri.clone(),
             resume_ms: episode.resume_ms(),
         });
     }
     let _ = RowContext::Uris(Arc::from([]));
+}
+
+/// The row was activated without a pointer: Enter or Space on it, or a
+/// screen reader's action.
+fn activated(response: &egui::Response) -> bool {
+    response.clicked() && !response.clicked_by(egui::PointerButton::Primary)
 }
 
 /// Spotify's episode row on a phone. Everything stays inside the row's
@@ -680,17 +688,28 @@ fn phone_episode_row(
         1,
         Some('…'),
     );
-    let meta_width = meta.size().x;
-    painter.galley(
+    // Right-to-left metadata (an Arabic date) ends at the column's right.
+    let meta_rect = Rect::from_min_max(
         pos2(x, meta_y - meta.size().y / 2.0),
-        meta,
-        palette.secondary,
+        pos2(inner.right(), meta_y + meta.size().y / 2.0),
     );
+    let meta_at = crate::bidi::galley_pos(meta_rect, &meta);
+    let right_to_left = meta.job.halign == egui::Align::RIGHT;
+    let meta_width = meta.size().x;
+    painter.galley(meta_at, meta, palette.secondary);
     if let Some(resume) = resume.filter(|resume| {
         !resume.fully_played && resume.resume_position_ms > 0 && episode.duration_ms > 0
     }) {
-        let left = x + meta_width + 10.0;
-        let width = (inner.right() - left).min(72.0);
+        // Beside the text: after it, or before it when it reads right to
+        // left from the column's right edge.
+        let (left, width) = if right_to_left {
+            let end = meta_at.x - meta_width - 10.0;
+            let width = (end - x).min(72.0);
+            (end - width.max(0.0), width)
+        } else {
+            let left = x + meta_width + 10.0;
+            (left, (inner.right() - left).min(72.0))
+        };
         if width >= 24.0 {
             let bar = Rect::from_min_size(pos2(left, meta_y - 2.0), vec2(width, 4.0));
             painter.rect_filled(bar, 2.0, palette.surface_active);
@@ -774,6 +793,13 @@ fn phone_episode_row(
         .frame(widgets::menu_frame(&palette))
         .phone_sheet(&palette)
         .show_sheet(|ui| widgets::item_menu(ui, app, &item, None, None));
+    // A screen reader's activation plays it; a finger uses Play.
+    if activated(&response) {
+        app.actions.push(Action::PlayEpisode {
+            uri: episode.uri.clone(),
+            resume_ms: episode.resume_ms(),
+        });
+    }
 }
 
 #[cfg(test)]

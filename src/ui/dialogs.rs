@@ -650,128 +650,149 @@ fn phone_create_playlist(app: &mut App, ctx: &egui::Context) {
                 palette.surface_hover,
                 palette.window,
             );
-            let Some(Dialog::CreatePlaylist {
-                name,
-                public,
-                add_uris,
-            }) = &mut app.dialog
-            else {
-                return;
-            };
-            let side = 24.0;
-            let inner = screen.width() - 2.0 * side;
-            ui.add_space(screen.height() * 0.26);
-            ui.vertical_centered(|ui| {
-                ui.set_width(inner);
-                ui.add(
-                    egui::Label::new(
-                        egui::RichText::new(gettext(locale, "Give your playlist a name"))
-                            .font(theme::bold(22.0))
-                            .color(palette.text),
-                    )
-                    .wrap(),
-                );
-            });
-            ui.add_space(28.0);
-            let field = ui
-                .horizontal(|ui| {
-                    ui.add_space(side);
-                    super::widgets::text_edit(
-                        ui,
-                        locale,
-                        egui::TextEdit::singleline(name)
-                            .id(egui::Id::new("playlist-name"))
-                            .hint_text(
-                                egui::RichText::new(gettext(locale, "My playlist"))
-                                    .font(theme::bold(30.0))
-                                    .color(palette.dim),
-                            )
-                            .font(theme::bold(30.0))
-                            .horizontal_align(egui::Align::Center)
-                            .frame(Frame::NONE)
-                            .desired_width(inner),
-                    )
-                })
-                .inner;
-            if wants_focus(ui) {
-                if name.is_empty() {
-                    name.clone_from(&suggested);
-                    let id = egui::Id::new("playlist-name");
-                    let mut state = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
-                    state
-                        .cursor
-                        .set_char_range(Some(egui::text::CCursorRange::two(
-                            egui::text::CCursor::new(0),
-                            egui::text::CCursor::new(name.chars().count()),
-                        )));
-                    state.store(ui.ctx(), id);
-                }
-                field.request_focus();
+            // It scrolls: with the keyboard up the page can be shorter than
+            // the form, and Create and Cancel must stay in reach.
+            let mut area = egui::ScrollArea::vertical()
+                .id_salt("phone-create-playlist")
+                .auto_shrink([false, false]);
+            if super::phone::enabled() {
+                area = area.scroll_source(super::touch::vertical_source(ui.ctx()));
             }
-            ui.painter().hline(
-                screen.left() + side..=screen.right() - side,
-                field.rect.bottom() + 6.0,
-                egui::Stroke::new(1.0, palette.secondary),
-            );
-            ui.add_space(24.0);
-            // The switch and its words, centred together.
-            let label = gettext(locale, "Public playlist");
-            let words = ui
-                .painter()
-                .layout_no_wrap(label.to_string(), theme::regular(14.0), palette.text)
-                .size()
-                .x;
-            ui.horizontal(|ui| {
-                ui.add_space(((screen.width() - words - 52.0) / 2.0).max(side));
-                super::widgets::switch(ui, &palette, &label, public);
-                theme::text(ui, label.as_ref(), theme::regular(14.0), palette.text);
-            });
-            if !add_uris.is_empty() {
-                ui.add_space(8.0);
-                let count = add_uris.len();
+            area.show(ui, |ui| {
+                let Some(Dialog::CreatePlaylist {
+                    name,
+                    public,
+                    add_uris,
+                }) = &mut app.dialog
+                else {
+                    return;
+                };
+                let side = 24.0;
+                let inner = screen.width() - 2.0 * side;
+                // The space above shrinks before the form has to scroll.
+                ui.add_space((screen.height() * 0.26).min((screen.height() - 340.0).max(16.0)));
                 ui.vertical_centered(|ui| {
-                    theme::text(
-                        ui,
-                        ngettext(
-                            locale,
-                            // Translators: {count} is the number of songs.
-                            "{count} song will be added.",
-                            "{count} songs will be added.",
-                            count as u32,
+                    ui.set_width(inner);
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(gettext(locale, "Give your playlist a name"))
+                                .font(theme::bold(22.0))
+                                .color(palette.text),
                         )
-                        .replace("{count}", &count.to_string()),
-                        theme::regular(13.0),
-                        palette.secondary,
+                        .wrap(),
                     );
                 });
-            }
-            ui.add_space(32.0);
-            create = field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
-            if busy {
-                ui.vertical_centered(|ui| theme::spinner(ui, 22.0, palette.accent));
-                return;
-            }
-            // Held to one row: a layout in a column fills the height left.
-            ui.allocate_ui(egui::vec2(screen.width(), 44.0), |ui| {
-                ui.columns(2, |columns| {
-                    columns[0].with_layout(
-                        egui::Layout::right_to_left(egui::Align::Center),
-                        |ui| {
-                            ui.add_space(6.0);
-                            cancel =
-                                theme::pill_button(ui, &palette, &gettext(locale, "Cancel"), false)
-                                    .clicked();
-                        },
-                    );
-                    columns[1].with_layout(
-                        egui::Layout::left_to_right(egui::Align::Center),
-                        |ui| {
-                            ui.add_space(6.0);
-                            create |=
-                                theme::pill_button(ui, &palette, &gettext(locale, "Create"), true)
-                                    .clicked();
-                        },
-                    );
+                ui.add_space(28.0);
+                let field = ui
+                    .horizontal(|ui| {
+                        ui.add_space(side);
+                        super::widgets::text_edit(
+                            ui,
+                            locale,
+                            egui::TextEdit::singleline(name)
+                                .id(egui::Id::new("playlist-name"))
+                                .hint_text(
+                                    egui::RichText::new(gettext(locale, "My playlist"))
+                                        .font(theme::bold(30.0))
+                                        .color(palette.dim),
+                                )
+                                .font(theme::bold(30.0))
+                                .horizontal_align(egui::Align::Center)
+                                .frame(Frame::NONE)
+                                .desired_width(inner),
+                        )
+                    })
+                    .inner;
+                if wants_focus(ui) {
+                    if name.is_empty() {
+                        name.clone_from(&suggested);
+                        let id = egui::Id::new("playlist-name");
+                        let mut state =
+                            egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
+                        state
+                            .cursor
+                            .set_char_range(Some(egui::text::CCursorRange::two(
+                                egui::text::CCursor::new(0),
+                                egui::text::CCursor::new(name.chars().count()),
+                            )));
+                        state.store(ui.ctx(), id);
+                    }
+                    field.request_focus();
+                }
+                ui.painter().hline(
+                    screen.left() + side..=screen.right() - side,
+                    field.rect.bottom() + 6.0,
+                    egui::Stroke::new(1.0, palette.secondary),
+                );
+                ui.add_space(24.0);
+                // The switch and its words, centred together.
+                let label = gettext(locale, "Public playlist");
+                let words = ui
+                    .painter()
+                    .layout_no_wrap(label.to_string(), theme::regular(14.0), palette.text)
+                    .size()
+                    .x;
+                ui.horizontal(|ui| {
+                    ui.add_space(((screen.width() - words - 52.0) / 2.0).max(side));
+                    super::widgets::switch(ui, &palette, &label, public);
+                    theme::text(ui, label.as_ref(), theme::regular(14.0), palette.text);
+                });
+                if !add_uris.is_empty() {
+                    ui.add_space(8.0);
+                    let count = add_uris.len();
+                    ui.vertical_centered(|ui| {
+                        theme::text(
+                            ui,
+                            ngettext(
+                                locale,
+                                // Translators: {count} is the number of songs.
+                                "{count} song will be added.",
+                                "{count} songs will be added.",
+                                count as u32,
+                            )
+                            .replace("{count}", &count.to_string()),
+                            theme::regular(13.0),
+                            palette.secondary,
+                        );
+                    });
+                }
+                ui.add_space(32.0);
+                create =
+                    field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+                if busy {
+                    ui.vertical_centered(|ui| theme::spinner(ui, 22.0, palette.accent));
+                    return;
+                }
+                // Held to one row: a layout in a column fills the height left.
+                ui.allocate_ui(egui::vec2(screen.width(), 44.0), |ui| {
+                    ui.columns(2, |columns| {
+                        columns[0].with_layout(
+                            egui::Layout::right_to_left(egui::Align::Center),
+                            |ui| {
+                                ui.add_space(6.0);
+                                cancel = theme::pill_button(
+                                    ui,
+                                    &palette,
+                                    &gettext(locale, "Cancel"),
+                                    false,
+                                )
+                                .clicked();
+                            },
+                        );
+                        columns[1].with_layout(
+                            egui::Layout::left_to_right(egui::Align::Center),
+                            |ui| {
+                                ui.add_space(6.0);
+                                create |= theme::pill_button(
+                                    ui,
+                                    &palette,
+                                    &gettext(locale, "Create"),
+                                    true,
+                                )
+                                .clicked();
+                            },
+                        );
+                    });
                 });
             });
         });

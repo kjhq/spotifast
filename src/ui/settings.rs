@@ -1787,8 +1787,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             ui,
             &palette,
             &pgettext(locale, "proxy", "Mode"),
-            &if super::phone::enabled() {
-                // A phone has no proxy variables or desktop proxy to follow.
+            &if cfg!(target_os = "android") {
+                // Android has no proxy variables or desktop proxy to follow;
+                // a desktop in the phone layout still has its own.
                 gettext(
                     locale,
                     "Off and System connect directly. HTTP and SOCKS5 go through the proxy set below.",
@@ -1862,7 +1863,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 &palette,
                 &match app.settings.proxy_mode {
                     ProxyMode::Off => gettext(locale, "Not using a proxy."),
-                    ProxyMode::System if super::phone::enabled() => {
+                    ProxyMode::System if cfg!(target_os = "android") => {
                         gettext(locale, "Not using a proxy.")
                     }
                     ProxyMode::System => gettext(locale, "Using the system proxy."),
@@ -2456,34 +2457,52 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 ui.add_space(10.0);
                 eq_curve(ui, &palette, &crate::app::eq_settings(&app.settings));
                 ui.add_space(10.0);
-                ui.horizontal(|ui| {
-                    // Eleven sliders across what the screen has, at most
-                    // 30 wide and 14 apart.
-                    let count = crate::eq::BANDS.len() as f32 + 1.0;
-                    let room = ui.available_width();
-                    let slider = ((room - (count - 1.0) * 4.0) / count).clamp(20.0, 30.0);
-                    let gap = ((room - count * slider) / (count - 1.0)).clamp(0.0, 14.0);
-                    ui.spacing_mut().item_spacing.x = gap;
-                    let on = app.settings.eq_on;
-                    let mut preamp = app.settings.eq_preamp_db;
-                    if eq_slider(
-                        ui,
-                        &palette,
-                        // Translators: short label under the equalizer's preamplifier slider.
-                        &pgettext(locale, "equalizer", "Pre"),
-                        &mut preamp,
-                        on,
-                        slider,
-                    ) {
-                        app.actions.push(Action::SetEqPreamp(preamp));
-                    }
-                    for (band, hz) in crate::eq::BANDS.iter().enumerate() {
-                        let mut gain = app.settings.eq_bands_db[band];
-                        if eq_slider(ui, &palette, &hertz(*hz), &mut gain, on, slider) {
-                            app.actions.push(Action::SetEqBand(band, gain));
+                let mut sliders = |ui: &mut egui::Ui| {
+                    ui.horizontal(|ui| {
+                        // Eleven sliders across what the screen has, at most
+                        // 30 wide and 14 apart.
+                        let count = crate::eq::BANDS.len() as f32 + 1.0;
+                        let room = ui.available_width();
+                        let slider = ((room - (count - 1.0) * 4.0) / count).clamp(20.0, 30.0);
+                        let gap = ((room - count * slider) / (count - 1.0)).clamp(0.0, 14.0);
+                        ui.spacing_mut().item_spacing.x = gap;
+                        let on = app.settings.eq_on;
+                        let mut preamp = app.settings.eq_preamp_db;
+                        if eq_slider(
+                            ui,
+                            &palette,
+                            // Translators: short label under the equalizer's preamplifier slider.
+                            &pgettext(locale, "equalizer", "Pre"),
+                            &mut preamp,
+                            on,
+                            slider,
+                        ) {
+                            app.actions.push(Action::SetEqPreamp(preamp));
                         }
-                    }
-                });
+                        for (band, hz) in crate::eq::BANDS.iter().enumerate() {
+                            let mut gain = app.settings.eq_bands_db[band];
+                            if eq_slider(ui, &palette, &hertz(*hz), &mut gain, on, slider) {
+                                app.actions.push(Action::SetEqBand(band, gain));
+                            }
+                        }
+                    });
+                };
+                // Below eleven of the narrowest sliders' width the row
+                // scrolls sideways, so every band stays in reach.
+                let count = crate::eq::BANDS.len() as f32 + 1.0;
+                if ui.available_width() >= count * 20.0 {
+                    sliders(ui);
+                } else {
+                    let touch =
+                        super::phone::enabled() || ui.input(|input| input.has_touch_screen());
+                    super::touch::horizontal(
+                        ui,
+                        "eq-bands",
+                        egui::ScrollArea::horizontal().id_salt("eq-bands"),
+                        touch,
+                        sliders,
+                    );
+                }
             }
         });
     }

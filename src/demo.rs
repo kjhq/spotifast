@@ -375,11 +375,32 @@ pub fn fill_pages(app: &mut App) {
                     ),
                     ..ArtistPage::default()
                 };
-                let mut albums = PagedList::default();
-                albums.absorb(0, page((0..ALBUMS.len()).map(album).collect()));
-                page_
-                    .albums
-                    .insert(DiscographyFilter::All.groups().to_string(), albums);
+                // Each filter has its list, as no server answers for one.
+                for filter in DiscographyFilter::ALL {
+                    let kind = match filter {
+                        DiscographyFilter::All => None,
+                        DiscographyFilter::Albums => Some("album"),
+                        DiscographyFilter::Singles => Some("single"),
+                        DiscographyFilter::Compilations | DiscographyFilter::AppearsOn => {
+                            Some("none")
+                        }
+                    };
+                    let mut albums = PagedList::default();
+                    albums.absorb(
+                        0,
+                        page(
+                            (0..ALBUMS.len())
+                                .map(album)
+                                .filter(|album| {
+                                    kind.is_none_or(|kind| {
+                                        album.album_type.as_deref() == Some(kind)
+                                    })
+                                })
+                                .collect(),
+                        ),
+                    );
+                    page_.albums.insert(filter.groups().to_string(), albums);
+                }
                 page_
             });
     }
@@ -13776,6 +13797,26 @@ mod tests {
         app.backend.shutdown();
     }
 
+    /// Every discography filter opens with releases in the phone's demo,
+    /// which has no server to ask for one.
+    #[test]
+    fn every_discography_filter_has_its_list() {
+        let (_ctx, mut app) = accessible_app("discography-filters-filled");
+        fill_pages(&mut app);
+        let page = &app.artist_pages["art1"];
+        for filter in DiscographyFilter::ALL {
+            assert!(
+                page.albums.contains_key(filter.groups()),
+                "{filter:?} would stay loading"
+            );
+        }
+        assert!(
+            !page.albums[DiscographyFilter::Singles.groups()]
+                .items
+                .is_empty()
+        );
+    }
+
     /// Discography placeholders fill the old grid, including any space
     /// reserved for pagination, without relying on an outer minimum height.
     #[test]
@@ -13908,6 +13949,12 @@ mod tests {
             .unwrap()
             .albums
             .insert(DiscographyFilter::All.groups().to_string(), list);
+        // Singles still to load, as from a server.
+        app.artist_pages
+            .get_mut("art0")
+            .unwrap()
+            .albums
+            .remove(DiscographyFilter::Singles.groups());
         let page = Page::Artist("art0".into());
         app.open(page.clone());
         let scrolled_id = egui::Id::new(("page-scrolled", page.encode()));

@@ -1035,6 +1035,9 @@ pub enum Command {
 pub struct LyricsRequest {
     /// The track the answer is for, so a stale one is ignored.
     pub uri: String,
+    /// Which request this is, so an older answer for the same song is
+    /// told apart from the latest.
+    pub serial: u64,
     pub query: crate::lyrics::Query,
     /// The local file a `spotify:local:` track plays from, whose own
     /// lyrics come before LRCLIB's.
@@ -1132,6 +1135,7 @@ pub enum Event {
     /// Track lyrics, or `None` when unavailable.
     Lyrics {
         uri: String,
+        serial: u64,
         result: Result<Option<crate::lyrics::Lyrics>, String>,
     },
     /// The account's playlist tree, folders and all, and which of its
@@ -5040,6 +5044,7 @@ impl Worker {
             };
             let _ = events.send(Event::Lyrics {
                 uri: request.uri,
+                serial: request.serial,
                 result,
             });
             waker.wake();
@@ -5379,7 +5384,10 @@ fn operation_for(api: &ApiGateway, request: &ApiRequest) -> Operation {
             Operation::PlaylistSearch
         }
         ApiRequest::NewReleases { .. } => Operation::UserData,
-        ApiRequest::NewReleaseTracks { .. } | ApiRequest::Categories => Operation::Catalog,
+        ApiRequest::NewReleaseTracks { .. } => Operation::Catalog,
+        // Development Mode apps made since February 2026 have no browse
+        // categories, so Search's tiles come from the shared app.
+        ApiRequest::Categories => Operation::UnsupportedDevelopmentMode,
         ApiRequest::HiddenSongs { .. } | ApiRequest::SetHiddenInPlaylist { .. } => {
             Operation::UserData
         }
@@ -10396,6 +10404,20 @@ mod cover_routing_tests {
         assert_eq!(
             operation_for(&api, &request),
             Operation::PlaylistMutation(PlaylistAccess::Collaborative)
+        );
+    }
+
+    /// A personal app may be one Spotify gives no browse categories, so
+    /// Search's tiles never go to it.
+    #[test]
+    fn browse_categories_go_to_the_shared_app() {
+        let api = ApiGateway::new(
+            reqwest::Client::new(),
+            std::sync::Arc::new(NetActivity::default()),
+        );
+        assert_eq!(
+            operation_for(&api, &ApiRequest::Categories),
+            Operation::UnsupportedDevelopmentMode
         );
     }
 }

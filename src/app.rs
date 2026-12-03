@@ -101,6 +101,11 @@ const ASSUMED_CONTEXT_HOLD: Duration = Duration::from_secs(8);
 /// has not caught up yet. Spotify can take a moment to report a command it
 /// has already carried out.
 const PLAYBACK_HOLD: Duration = Duration::from_secs(6);
+/// How often an end-of-song sleep timer looks for its song to start.
+const SLEEP_PENDING_POLL: Duration = Duration::from_secs(1);
+/// How long after the sleep timer's pause to check the music did stop:
+/// past `PLAYBACK_HOLD`, so the device's own state is read, not the hope.
+const SLEEP_PAUSE_CHECK: Duration = Duration::from_secs(8);
 /// Delay before checking playback again after a command.
 const REMOTE_RECHECK: Duration = Duration::from_millis(1200);
 /// Least time between polls that Spotify's pushes ask for. Turning another
@@ -756,6 +761,8 @@ pub struct App {
     lyrics_retries: usize,
     /// When to ask again for lyrics a busy service didn't answer for.
     lyrics_retry_at: Option<Instant>,
+    /// Numbers each lyrics request; only the latest one's answer counts.
+    lyrics_serial: u64,
     /// `Loaded(None)` when no lyrics are available.
     pub lyrics: Loadable<Option<crate::lyrics::Lyrics>>,
     /// Whether the panel follows the current line. Manual scrolling disables
@@ -897,7 +904,7 @@ pub struct App {
     pub playlist_busy: bool,
     /// The songs for the playlist being created, kept apart from its dialog
     /// so they still go in when the dialog is closed while it is made.
-    new_playlist_songs: Option<Vec<String>>,
+    pub(crate) new_playlist_songs: Option<Vec<String>>,
     pub quit_requested: bool,
     /// Wheel step, Linux touchpad scale and glide, and the axis a gesture
     /// holds, for the window on screen.
@@ -935,6 +942,9 @@ pub struct App {
     pub recent_contexts: Vec<String>,
     /// When the sleep timer pauses the music, if set.
     pub sleep_timer: Option<crate::model::SleepDeadline>,
+    /// After the sleep timer paused the music: when to check it did stop,
+    /// as a remote device can refuse the pause.
+    pub(crate) sleep_pause_check: Option<Instant>,
     /// Search was opened to type from another page, so the phone's Back
     /// returns there rather than stopping at the Search tab's tiles.
     pub(crate) search_from_elsewhere: bool,
@@ -1530,6 +1540,7 @@ impl App {
             lyrics_uri: None,
             lyrics_retries: 0,
             lyrics_retry_at: None,
+            lyrics_serial: 0,
             lyrics: Loadable::NotLoaded,
             lyrics_following: true,
             lyrics_line_shown: None,
@@ -1621,6 +1632,7 @@ impl App {
             recent_contexts: session.recent_contexts.clone(),
             search_from_elsewhere: false,
             sleep_timer: None,
+            sleep_pause_check: None,
             resume_context: session.last_context.clone(),
             resume_track: session.last_track.clone(),
             resume_position_ms: session.last_position_ms,
@@ -1947,8 +1959,8 @@ impl App {
         self.user.as_ref().map(|user| user.id.as_str())
     }
 
-    /// Makes a new, empty playlist without a server, as the demo has none,
-    /// and answers as Spotify would, so it opens and joins Your Library.
+    /// Makes a new playlist without a server, as the demo has none, and
+    /// answers as Spotify would, so it opens and joins Your Library.
     fn make_offline_playlist(&mut self, name: String, public: bool) {
         let id = (1..)
             .map(|n| format!("made{n}"))
@@ -1967,15 +1979,41 @@ impl App {
                 uri: None,
             },
             public: Some(public),
-            tracks: Some(crate::api::models::TrackCount { total: 0 }),
+            tracks: None,
             ..Playlist::default()
+        };
+        // The songs it was made with (a saved queue, say) go in here at
+        // once, as no server will add them; those the app has no row for
+        // are left out.
+        let added_by = self.user_id().map(|id| UserRef {
+            id: Some(id.to_string()),
+        });
+        let added_at = Some(jiff::Timestamp::now().to_string());
+        let rows: Vec<PlaylistItem> = self
+            .new_playlist_songs
+            .replace(Vec::new())
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|uri| self.track_cache.get(util::uri_id(uri)?))
+            .map(|track| PlaylistItem {
+                added_at: added_at.clone(),
+                added_by: added_by.clone(),
+                is_local: false,
+                item: Some(PlayableItem::Track(track.clone())),
+                track: None,
+            })
+            .collect();
+        let playlist = Playlist {
+            tracks: Some(crate::api::models::TrackCount {
+                total: rows.len().try_into().unwrap_or(u32::MAX),
+            }),
+            ..playlist
         };
         let mut page = PlaylistPage {
             playlist: Loadable::Loaded(playlist.clone()),
             ..PlaylistPage::default()
         };
-        page.items
-            .absorb(0, crate::api::models::Page::whole(Vec::new()));
+        page.items.absorb(0, crate::api::models::Page::whole(rows));
         self.playlist_pages.insert(id, page);
         self.handle_api(ApiResponse::PlaylistCreated(Ok(playlist)));
     }
@@ -3388,8 +3426,16 @@ impl App {
                     }
                     Err(error) => log::warn!("rootlist unavailable: {error}"),
                 },
-                Event::Lyrics { uri, result } => {
-                    if self.lyrics_uri.as_deref() == Some(uri.as_str()) {
+                Event::Lyrics {
+                    uri,
+                    serial,
+                    result,
+                } => {
+                    // An older request for the same song (a track changed
+                    // and came back) must not arm a retry or overwrite.
+                    if serial == self.lyrics_serial
+                        && self.lyrics_uri.as_deref() == Some(uri.as_str())
+                    {
                         self.lyrics = match result {
                             Ok(found) => Loadable::Loaded(found),
                             Err(error) => self.lyrics_failed(error, Instant::now()),
@@ -4891,8 +4937,10 @@ impl App {
     }
 
     /// Whether lyrics are on screen somewhere, so a new song needs its own.
+    /// The phone's lyrics card is left out: it asks for itself when it
+    /// scrolls into view, so opening Now Playing sends nothing to LRCLIB.
     fn lyrics_shown(&self) -> bool {
-        self.show_lyrics_panel || self.lyrics_fullscreen.is_some() || self.phone_player_open
+        self.show_lyrics_panel || self.lyrics_fullscreen.is_some()
     }
 
     /// Opens or closes the phone's Now Playing, whose lyrics card follows
@@ -4902,6 +4950,18 @@ impl App {
         if open {
             self.lyrics_following = true;
             self.lyrics_line_shown = None;
+        }
+    }
+
+    /// The phone's lyrics card is on screen: asks for this song's words
+    /// unless they are here, on the way, or a failure is waiting to retry.
+    fn lyrics_card_shown(&mut self) {
+        let Some(now) = self.now_playing() else {
+            return;
+        };
+        if self.lyrics_uri.as_deref() != Some(now.uri.as_str())
+            || matches!(self.lyrics, Loadable::NotLoaded)
+        {
             self.request_lyrics();
         }
     }
@@ -4929,9 +4989,11 @@ impl App {
             return;
         }
         self.lyrics = Loadable::Loading;
+        self.lyrics_serial += 1;
         let local_file = self.local_file(&now.uri).map(std::path::Path::to_path_buf);
         self.backend.send(Command::Lyrics(Box::new(LyricsRequest {
             uri: now.uri,
+            serial: self.lyrics_serial,
             query: crate::lyrics::Query {
                 artist: now
                     .artists
@@ -6945,7 +7007,8 @@ impl App {
                 }
             }
             Page::Search => {
-                if self.network_reachable && matches!(self.search.categories, Loadable::NotLoaded) {
+                // A failed load is tried again each time Search opens.
+                if self.network_reachable && self.search.categories.needs_load() {
                     self.search.categories = Loadable::Loading;
                     self.backend.api(ApiRequest::Categories);
                 }
@@ -11839,40 +11902,72 @@ impl App {
         self.resume_load = expected;
     }
 
-    /// Pauses the music once the sleep timer is up, and asks for a frame
-    /// then, which also comes while the phone's screen is off (the media
-    /// session's commands wake the app the same way).
-    /// How long until the sleep timer pauses the music, if one is set.
-    /// Read from the live player, not the frame's copy, so it holds in the
-    /// background too, where no frame is drawn.
+    /// How long until the sleep timer pauses the music, or checks that
+    /// it did, if either is due. Read from the live player, not the frame's
+    /// copy, so it holds in the background too, where no frame is drawn.
     pub(crate) fn sleep_timer_left(&self) -> Option<Duration> {
+        let check = self
+            .sleep_pause_check
+            .map(|at| at.saturating_duration_since(Instant::now()));
+        match (self.sleep_deadline_left(), check) {
+            (Some(left), Some(check)) => Some(left.min(check)),
+            (left, check) => left.or(check),
+        }
+    }
+
+    /// How long until the sleep timer itself runs out, if set.
+    fn sleep_deadline_left(&self) -> Option<Duration> {
         use crate::model::SleepDeadline;
         let deadline = self.sleep_timer.as_ref()?;
-        let now = self.now_playing_live();
-        Some(match deadline {
+        let live = self.now_playing_live();
+        let left = match deadline {
             SleepDeadline::At(at) => at.saturating_duration_since(Instant::now()),
-            SleepDeadline::EndOf(uri) => match &now {
-                // Another song has begun, or this one is about to end.
-                Some(now) if now.uri != *uri => Duration::ZERO,
-                Some(now) => Duration::from_millis(u64::from(
+            SleepDeadline::EndOf { uri, before } => match &live {
+                Some(now) if now.uri == *uri => Duration::from_millis(u64::from(
                     now.duration_ms
                         .saturating_sub(now.position_ms)
                         .saturating_sub(300),
                 )),
-                None => Duration::ZERO,
+                // The song is still to start: look again shortly.
+                Some(now) if before.as_ref() == Some(&now.uri) => SLEEP_PENDING_POLL,
+                None if before.is_some() => SLEEP_PENDING_POLL,
+                // Another song has begun.
+                _ => Duration::ZERO,
             },
-        })
+        };
+        Some(left)
     }
 
-    /// Pauses the music once the sleep timer runs out. Runs in the
-    /// background step, so a phone in a pocket stops too.
+    /// Pauses the music once the sleep timer runs out, and pauses it again
+    /// a few seconds later if it still plays (a remote device can refuse).
+    /// Runs in the background step, so a phone in a pocket stops too.
     fn check_sleep_timer(&mut self) {
-        if self.sleep_timer_left().is_none_or(|left| !left.is_zero()) {
+        use crate::model::SleepDeadline;
+        // The song the timer waits for has started.
+        let live = self.now_playing_live().map(|now| now.uri);
+        if let Some(SleepDeadline::EndOf { uri, before }) = &mut self.sleep_timer
+            && live.as_ref() == Some(uri)
+        {
+            *before = None;
+        }
+        if let Some(at) = self.sleep_pause_check
+            && at <= Instant::now()
+        {
+            self.sleep_pause_check = None;
+            if self.sleep_timer.is_none() && self.believed_playing() {
+                self.toggle_play();
+            }
+        }
+        if self
+            .sleep_deadline_left()
+            .is_none_or(|left| !left.is_zero())
+        {
             return;
         }
         self.sleep_timer = None;
         if self.believed_playing() {
             self.toggle_play();
+            self.sleep_pause_check = Some(Instant::now() + SLEEP_PAUSE_CHECK);
         }
     }
 
@@ -13585,6 +13680,19 @@ impl App {
                 self.play_request(PlayRequest::context(uri), true);
             }
             Action::TogglePlay => self.toggle_play(),
+            Action::LoadArtistCard(id) => {
+                // Checked again here: the frame may have asked twice, or
+                // the network gone, since it was drawn.
+                let needed = self
+                    .artist_pages
+                    .get(&id)
+                    .is_none_or(|page| page.artist.needs_load());
+                if self.network_reachable && self.is_connected() && needed {
+                    self.artist_pages.entry(id.clone()).or_default().artist = Loadable::Loading;
+                    self.backend.api(ApiRequest::Artist { id: id.clone() });
+                    self.request_contains(vec![format!("spotify:artist:{id}")]);
+                }
+            }
             Action::SetSleepTimer(choice) => {
                 use crate::model::{SleepChoice, SleepDeadline};
                 self.sleep_timer = match choice {
@@ -13592,9 +13700,16 @@ impl App {
                     Some(SleepChoice::Minutes(minutes)) => Some(SleepDeadline::At(
                         Instant::now() + Duration::from_secs(u64::from(minutes) * 60),
                     )),
-                    Some(SleepChoice::EndOfTrack) => {
-                        self.now_playing().map(|now| SleepDeadline::EndOf(now.uri))
-                    }
+                    Some(SleepChoice::EndOfTrack) => self.now_playing().map(|now| {
+                        let before = self
+                            .now_playing_live()
+                            .map(|live| live.uri)
+                            .filter(|live| *live != now.uri);
+                        SleepDeadline::EndOf {
+                            uri: now.uri,
+                            before,
+                        }
+                    }),
                 };
                 self.toast(match choice {
                     None => gettext(self.locale, "Sleep timer turned off").into_owned(),
@@ -14195,7 +14310,11 @@ impl App {
                     self.actions.push(Action::OpenLink(uri));
                     return;
                 }
+                // Submitting keeps where Search was opened from, so Back
+                // still returns there; only other ways in clear it.
+                let from_elsewhere = self.search_from_elsewhere;
                 self.open(Page::Search);
+                self.search_from_elsewhere = from_elsewhere;
                 if typed {
                     self.submit_typed_search(query.trim().to_string());
                 } else {
@@ -14398,6 +14517,7 @@ impl App {
                 self.lyrics_retries = 0;
                 self.request_lyrics();
             }
+            Action::LyricsCardShown => self.lyrics_card_shown(),
             Action::ToggleDevicesPopup => {
                 self.show_devices = !self.show_devices;
                 if self.show_devices {
@@ -15428,7 +15548,6 @@ impl App {
         #[cfg(target_os = "macos")]
         self.handle_notch_commands();
         self.tick(ctx);
-        self.check_sleep_timer();
         self.note_listening();
         // MilkDrop runs in a child process and can outlive the main window.
         // Poll it before applying actions because its keys produce actions.
@@ -15438,6 +15557,10 @@ impl App {
             self.sync_milkdrop_pane(ctx);
         }
         self.apply_actions(ctx);
+        // After the queued actions: a Pause from the lock screen that came
+        // with the timer's end is applied first, so the timer finds the
+        // music paused rather than toggling it back on.
+        self.check_sleep_timer();
         self.sync_media_controls(ctx);
         self.sync_window_title(ctx);
         self.remember_geometry(ctx);
@@ -18402,8 +18525,49 @@ mod tests {
         app.retry_lyrics_when_due(now + LYRICS_RETRIES[0]);
         assert!(app.lyrics_retry_at.is_none());
         assert!(matches!(app.lyrics, Loadable::NotLoaded));
+        // Opening the phone's Now Playing asks nothing; its lyrics card
+        // asks once it is in view.
         app.set_phone_player(true);
+        assert!(matches!(app.lyrics, Loadable::NotLoaded));
+        app.apply(Action::LyricsCardShown, &egui::Context::default());
         assert!(matches!(app.lyrics, Loadable::Loading));
+        app.backend.shutdown();
+    }
+
+    /// Leaving a song and coming back starts a second request for it; the
+    /// first one's late failure must neither show nor arm a retry.
+    #[test]
+    fn an_older_lyrics_answer_for_the_same_song_is_ignored() {
+        let mut app = headless_app();
+        let song = |uri: &str| {
+            Some(crate::player::LocalTrack {
+                uri: uri.into(),
+                ..Default::default()
+            })
+        };
+        app.local.track = song("spotify:track:a");
+        app.local.playback = Playback::Playing;
+        app.show_lyrics_panel = true;
+        app.request_lyrics();
+        let first = app.lyrics_serial;
+        app.local.track = song("spotify:track:b");
+        app.request_lyrics();
+        app.local.track = song("spotify:track:a");
+        app.request_lyrics();
+        assert_ne!(app.lyrics_serial, first);
+        app.handle_backend_events(vec![Event::Lyrics {
+            uri: "spotify:track:a".into(),
+            serial: first,
+            result: Err("503".into()),
+        }]);
+        assert!(matches!(app.lyrics, Loadable::Loading), "still waiting");
+        assert!(app.lyrics_retry_at.is_none(), "no retry armed");
+        app.handle_backend_events(vec![Event::Lyrics {
+            uri: "spotify:track:a".into(),
+            serial: app.lyrics_serial,
+            result: Ok(None),
+        }]);
+        assert!(matches!(app.lyrics, Loadable::Loaded(None)));
         app.backend.shutdown();
     }
 
@@ -21689,7 +21853,7 @@ mod tests {
         app.local_ready = false;
         app.frame_now = None;
         let actual = app.now_playing().expect("the demo plays remotely").uri;
-        app.phone_player_open = true;
+        app.show_lyrics_panel = true;
         app.remote_poll_seq = 7;
         app.expect_track("spotify:track:wanted".into(), 0);
         app.lyrics_uri = Some("spotify:track:wanted".into());
@@ -26161,7 +26325,10 @@ mod tests {
         // Results, too.
         app.open(Page::Playlist("made1".into()));
         app.apply(Action::FocusSearch, &ctx);
-        app.search.committed = "otomo".into();
+        // Submitted as typed, which opens Search again.
+        app.search.query = "otomo".into();
+        app.apply(Action::Search("otomo".into()), &ctx);
+        assert!(!app.search.committed.is_empty() || app.search.typed_at.is_some());
         app.actions.clear();
         assert!(app.back_pressed(&ctx));
         assert!(
@@ -26180,6 +26347,20 @@ mod tests {
         ctx.data_mut(|data| data.insert_temp(recents, true));
         assert!(app.back_pressed(&ctx));
         assert!(app.actions.is_empty(), "{:?}", app.actions);
+    }
+
+    /// Search's tiles that failed to load are asked for again when Search
+    /// opens next, not only after a restart.
+    #[test]
+    fn failed_search_tiles_load_again() {
+        let mut app = test_app("search-tiles-retry");
+        app.auth = AuthStatus::Connected {
+            username: "alice".into(),
+        };
+        app.network_reachable = true;
+        app.search.categories = Loadable::Failed("offline".into());
+        app.open(Page::Search);
+        assert!(app.search.categories.is_loading());
     }
 
     #[test]
@@ -31039,7 +31220,7 @@ mod tests {
             app.resume_track = Some("spotify:track:one".into());
             app.lyrics_uri = Some("spotify:track:one".into());
             app.lyrics = Loadable::Loaded(None);
-            app.phone_player_open = shown;
+            app.show_lyrics_panel = shown;
             app.apply(Action::Next, &ctx);
             assert_eq!(app.resume_track.as_deref(), Some("spotify:track:two"));
             let expected = if shown {

@@ -516,7 +516,9 @@ fn phone_header(
     let pad = super::phone::PAGE_PADDING;
     let width = ui.available_width();
     let height = ((width + 2.0 * pad) * 0.75).round();
-    let (slot, _) = ui.allocate_exact_size(vec2(width, height), egui::Sense::hover());
+    let (slot, hero) = ui.allocate_exact_size(vec2(width, height), egui::Sense::hover());
+    // The whole name for a screen reader, though a long one is cut below.
+    hero.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, name));
     // Out to the screen's edges, past the page's margins.
     let rect = Rect::from_min_max(
         pos2(slot.left() - pad, slot.top() - 4.0),
@@ -564,11 +566,16 @@ fn phone_header(
         }
         size -= 4.0;
     }
-    ui.painter().text(
-        pos2(slot.left(), slot.bottom() - 14.0),
-        egui::Align2::LEFT_BOTTOM,
-        name,
-        theme::bold(size),
+    // A name too wide even at the smallest size ends in an ellipsis
+    // rather than running off the screen.
+    let galley = widgets::ellipsized(ui, name, theme::bold(size), Color32::WHITE, width, 1);
+    let line = Rect::from_min_max(
+        pos2(slot.left(), slot.bottom() - 14.0 - galley.size().y),
+        pos2(slot.left() + width, slot.bottom() - 14.0),
+    );
+    ui.painter().galley(
+        crate::bidi::galley_pos(line, &galley),
+        galley,
         Color32::WHITE,
     );
     ui.add_space(12.0);

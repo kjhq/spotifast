@@ -245,8 +245,13 @@ pub fn paint_line_elided(
         Align::RIGHT => Rect::from_min_size(pos2(at.x - size.x, at.y), size),
         _ => Rect::from_min_size(at, size),
     };
-    painter.galley(at, galley, color);
-    painted
+    // A column narrower than the ellipsis itself shows what fits of it,
+    // never paint past `left` over the control beside it.
+    let column = Rect::from_x_y_ranges(left..=right.max(left), painted.y_range());
+    painter
+        .with_clip_rect(painter.clip_rect().intersect(column))
+        .galley(at, galley, color);
+    painted.intersect(column)
 }
 
 /// Paints one line of text centred on `y`, starting at `left`, or ending at
@@ -666,8 +671,31 @@ mod tests {
                 Color32::WHITE,
             );
             assert!(cut.left() >= 10.0 && cut.right() <= 90.5, "{cut:?}");
-            let whole = paint_line_elided(painter, 10.0, 400.0, 40.0, long, font, Color32::WHITE);
+            let whole = paint_line_elided(
+                painter,
+                10.0,
+                400.0,
+                40.0,
+                long,
+                font.clone(),
+                Color32::WHITE,
+            );
             assert!(whole.width() > cut.width());
+            // Right to left, in less room than the ellipsis needs: it stays
+            // inside the room all the same.
+            let narrow = paint_line_elided(
+                painter,
+                10.0,
+                13.0,
+                60.0,
+                "שלום עולם ומלואו",
+                font,
+                Color32::WHITE,
+            );
+            assert!(
+                narrow.left() >= 10.0 && narrow.right() <= 13.0,
+                "{narrow:?}"
+            );
         });
         output.textures_delta.clear();
         let elided: Vec<bool> = output
@@ -678,7 +706,7 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(elided, [true, false]);
+        assert_eq!(elided[..2], [true, false]);
     }
 
     #[test]

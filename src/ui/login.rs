@@ -618,21 +618,20 @@ fn proxy_fields(ui: &mut egui::Ui, app: &mut App) {
     let palette = app.palette;
     let mut changed = false;
     let mut apply = false;
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
-        let row_width: f32 = ProxyMode::ALL
-            .iter()
-            .map(|choice| {
-                let galley = ui.painter().layout_no_wrap(
-                    choice.label(app.locale).into_owned(),
-                    theme::medium(13.0),
-                    palette.text,
-                );
-                galley.size().x + 24.0
-            })
-            .sum::<f32>()
-            + 6.0 * (ProxyMode::ALL.len() - 1) as f32;
-        ui.add_space((ui.available_width() - row_width).max(0.0) / 2.0);
+    let row_width: f32 = ProxyMode::ALL
+        .iter()
+        .map(|choice| {
+            let galley = ui.painter().layout_no_wrap(
+                choice.label(app.locale).into_owned(),
+                theme::medium(13.0),
+                palette.text,
+            );
+            galley.size().x + 24.0
+        })
+        .sum::<f32>()
+        + 6.0 * (ProxyMode::ALL.len() - 1) as f32;
+    let mut choices = |ui: &mut egui::Ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
         for choice in ProxyMode::ALL {
             if theme::soft_button(
                 ui,
@@ -649,7 +648,16 @@ fn proxy_fields(ui: &mut egui::Ui, app: &mut App) {
                 apply = !choice.is_manual();
             }
         }
-    });
+    };
+    if row_width <= ui.available_width() {
+        ui.horizontal(|ui| {
+            ui.add_space((ui.available_width() - row_width) / 2.0);
+            choices(ui);
+        });
+    } else {
+        // A narrow screen wraps the choices, so each one stays reachable.
+        ui.horizontal_wrapped(choices);
+    }
     if app.settings.proxy_mode.is_manual() {
         ui.add_space(10.0);
         if super::widgets::proxy_manual_form(

@@ -1160,14 +1160,23 @@ pub enum SleepChoice {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SleepDeadline {
     At(Instant),
-    /// When this song (its URI) is over.
-    EndOf(String),
+    /// When this song (its URI) is over. `before` is the song a device
+    /// still reported when the timer was set, as after Next the app shows
+    /// the coming song first: the timer waits for that one to start rather
+    /// than counting the old one's end.
+    EndOf {
+        uri: String,
+        before: Option<String>,
+    },
 }
 
 /// Actions emitted while drawing and applied afterward to avoid borrow conflicts.
 #[derive(Clone, Debug)]
 pub enum Action {
     Open(Page),
+    /// Loads an artist the player's "About the artist" card has scrolled
+    /// to, unless it is loaded or loading by then.
+    LoadArtistCard(String),
     /// Opens the radio of a song shown in a list, after caching the row's
     /// song so the page has its name and cover (#644).
     OpenSongRadio {
@@ -1430,6 +1439,9 @@ pub enum Action {
     FollowLyrics,
     PauseLyricsFollow,
     RetryLyrics,
+    /// The phone's lyrics card came into view: ask for the playing song's
+    /// words now, not when Now Playing opened.
+    LyricsCardShown,
     ToggleDevicesPopup,
     /// Ask GitHub for the latest release and report the result to the user.
     CheckForUpdates,

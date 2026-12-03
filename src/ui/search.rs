@@ -698,7 +698,11 @@ fn phone_result_row(
             Some(app.backend.art()),
         );
         let left = art.right() + 14.0;
-        let painter = ui.painter().with_clip_rect(rect);
+        // Clipped to the text's column, cut with an ellipsis: a long
+        // right-to-left title must not run left over the cover.
+        let painter = ui
+            .painter()
+            .with_clip_rect(rect.with_min_x(left).intersect(ui.clip_rect()));
         let subtitle = match subtitle {
             TopResultSubtitle::Text(text) => text.to_owned(),
             TopResultSubtitle::SongArtists(artists) => format!(
@@ -710,7 +714,7 @@ fn phone_result_row(
         let is_current = play_uri
             .as_deref()
             .is_some_and(|uri| app.now_playing().is_some_and(|now| now.uri == uri));
-        crate::bidi::paint_line(
+        crate::bidi::paint_line_elided(
             &painter,
             left,
             rect.right(),
@@ -723,7 +727,7 @@ fn phone_result_row(
                 palette.text
             },
         );
-        crate::bidi::paint_line(
+        crate::bidi::paint_line_elided(
             &painter,
             left,
             rect.right(),

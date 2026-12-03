@@ -177,6 +177,11 @@ fn grid_play_button(
     let Some(uri) = entry_play_uri(app, entry) else {
         return false;
     };
+    // A finger has no hover to show the button first, so the phone's grid
+    // has none, as Spotify's has none: a tap anywhere opens the card.
+    if super::phone::enabled() {
+        return false;
+    }
     let rect = grid_play_rect(cover_rect);
     let size = rect.width();
     let button = ui.interact(rect, ui.id().with("library-grid-play"), Sense::click());
@@ -785,7 +790,15 @@ fn paint_expanded_art(app: &mut App, ui: &mut egui::Ui, rect: Rect) {
 /// playlists the account does not own and folders left empty, with counts
 /// reflecting the visible rows. Text search stays flat so matches in
 /// collapsed folders remain reachable. Liked Songs belongs to the account.
-fn playlist_rows(app: &App, sort: LibrarySort, needle: &str, entries: &mut Vec<Entry>) {
+/// The library's playlists; `by_you` keeps only the account's own, as the
+/// Playlists view's chip asks (never under All, which shows everything).
+fn playlist_rows(
+    app: &App,
+    sort: LibrarySort,
+    needle: &str,
+    by_you: bool,
+    entries: &mut Vec<Entry>,
+) {
     let liked = liked_entry(app);
     if needle.is_empty() || liked.name.to_lowercase().contains(needle) {
         entries.push(liked);
@@ -802,10 +815,10 @@ fn playlist_rows(app: &App, sort: LibrarySort, needle: &str, entries: &mut Vec<E
         _ => false,
     };
     if folders && needle.is_empty() {
-        folder_rows(app, user_id.unwrap_or(""), entries);
+        folder_rows(app, user_id.unwrap_or(""), by_you, entries);
     } else if let Some(playlists) = app.library.playlists.get() {
         for (index, playlist) in playlists.iter().enumerate() {
-            if app.settings.library_by_you && !user_id.is_some_and(|id| playlist.owned_by(id)) {
+            if by_you && !user_id.is_some_and(|id| playlist.owned_by(id)) {
                 continue;
             }
             if !needle.is_empty() && !playlist.name.to_lowercase().contains(needle) {
@@ -827,7 +840,7 @@ fn playlist_rows(app: &App, sort: LibrarySort, needle: &str, entries: &mut Vec<E
 /// Playlist rows in account order, including collapsible folders (#95).
 /// With the By You filter only owned playlists are shown; folders left
 /// empty are hidden and their counts reflect the visible rows.
-fn folder_rows(app: &App, user_id: &str, entries: &mut Vec<Entry>) {
+fn folder_rows(app: &App, user_id: &str, by_you: bool, entries: &mut Vec<Entry>) {
     use crate::player::RootlistEntry;
     let Some(playlists) = app.library.playlists.get() else {
         return;
@@ -837,7 +850,6 @@ fn folder_rows(app: &App, user_id: &str, entries: &mut Vec<Entry>) {
         .enumerate()
         .map(|(index, playlist)| (playlist.uri.as_str(), (index, playlist)))
         .collect();
-    let by_you = app.settings.library_by_you;
     let owner = app.user_id().filter(|id| !id.is_empty());
     let visible = |playlist: &crate::api::models::Playlist| {
         !by_you || owner.is_some_and(|id| playlist.owned_by(id))
@@ -1428,6 +1440,9 @@ fn contents(app: &mut App, ui: &mut egui::Ui, grid_art: Option<Rect>, phone: boo
     let mut loading = false;
     let mut error: Option<String> = None;
     let mut more_page: Option<Page> = None;
+    // Under All, a shelf that failed says so on its own and retries alone,
+    // keeping what it and the others loaded.
+    let mut shelf_errors: Vec<(Page, String)> = Vec::new();
     let kinds: &[Filter] = if all {
         &[
             Filter::Playlists,
@@ -1442,7 +1457,13 @@ fn contents(app: &mut App, ui: &mut egui::Ui, grid_art: Option<Rect>, phone: boo
     for &shelf in kinds {
         match shelf {
             Filter::Playlists => {
-                playlist_rows(app, sort, &needle, &mut entries);
+                playlist_rows(
+                    app,
+                    sort,
+                    &needle,
+                    app.settings.library_by_you && !all,
+                    &mut entries,
+                );
                 playlist_count = entries.len();
                 match &app.library.playlists {
                     Loadable::Loaded(_) => {}
@@ -1483,8 +1504,11 @@ fn contents(app: &mut App, ui: &mut egui::Ui, grid_art: Option<Rect>, phone: boo
                         added_at: saved_time(saved.added_at.as_deref()),
                     });
                 }
-                // The everything list speaks for the playlists alone.
-                if !all {
+                if all {
+                    if let Some(message) = &app.library.albums.error {
+                        shelf_errors.push((Page::Albums, message.clone()));
+                    }
+                } else {
                     loading = app.library.albums.loading && app.library.albums.items.is_empty();
                     error = app.library.albums.error.clone();
                     if app.library.albums.error.is_none() && app.library.albums.can_load_more() {
@@ -1515,8 +1539,11 @@ fn contents(app: &mut App, ui: &mut egui::Ui, grid_art: Option<Rect>, phone: boo
                         added_at: None,
                     });
                 }
-                // The everything list speaks for the playlists alone.
-                if !all {
+                if all {
+                    if let Some(message) = &app.library.artists.error {
+                        shelf_errors.push((Page::Artists, message.clone()));
+                    }
+                } else {
                     loading = app.library.artists.loading && app.library.artists.items.is_empty();
                     error = app.library.artists.error.clone();
                     if app.library.artists.error.is_none() && app.library.artists.can_load_more() {
@@ -1554,8 +1581,11 @@ fn contents(app: &mut App, ui: &mut egui::Ui, grid_art: Option<Rect>, phone: boo
                         added_at: saved_time(saved.added_at.as_deref()),
                     });
                 }
-                // The everything list speaks for the playlists alone.
-                if !all {
+                if all {
+                    if let Some(message) = &app.library.shows.error {
+                        shelf_errors.push((Page::Podcasts, message.clone()));
+                    }
+                } else {
                     loading = app.library.shows.loading && app.library.shows.items.is_empty();
                     error = app.library.shows.error.clone();
                     if app.library.shows.error.is_none() && app.library.shows.can_load_more() {
@@ -1584,12 +1614,20 @@ fn contents(app: &mut App, ui: &mut egui::Ui, grid_art: Option<Rect>, phone: boo
     let context_playing = app.believed_playing();
     let current_page = app.page().clone();
 
-    crate::autoscroll::show(
+    // Your Library is a page of its own on the phone: its list keeps its
+    // place through a new window as the other pages do.
+    let library_key = phone.then(|| Page::Library.encode());
+    let list = crate::autoscroll::show(
         ui,
         {
-            let area = egui::ScrollArea::vertical()
+            let mut area = egui::ScrollArea::vertical()
                 .id_salt("sidebar-list")
                 .auto_shrink([false, false]);
+            if let Some(key) = &library_key
+                && let Some((_, offset)) = app.restore_scroll.take_if(|(at, _)| at == key)
+            {
+                area = area.vertical_scroll_offset(offset);
+            }
             if super::phone::enabled() || ui.input(|input| input.has_touch_screen()) {
                 area.scroll_source(super::touch::vertical_source(ui.ctx()))
             } else {
@@ -1608,6 +1646,20 @@ fn contents(app: &mut App, ui: &mut egui::Ui, grid_art: Option<Rect>, phone: boo
             }
             if let Some(error) = &error {
                 super::widgets::error_row(ui, app, error, None);
+            }
+            for (page, message) in &shelf_errors {
+                let shelf = match page {
+                    Page::Albums => gettext(app.locale, "Albums"),
+                    Page::Artists => gettext(app.locale, "Artists"),
+                    _ => gettext(app.locale, "Podcasts"),
+                };
+                let message = format!("{shelf}: {message}");
+                super::widgets::error_row_retrying(
+                    ui,
+                    app,
+                    &message,
+                    Some(Action::LoadMore(page.clone())),
+                );
             }
             if entries.is_empty() && !loading && error.is_none() {
                 ui.add_space(12.0);
@@ -1969,6 +2021,9 @@ fn contents(app: &mut App, ui: &mut egui::Ui, grid_art: Option<Rect>, phone: boo
             }
         },
     );
+    if let Some(key) = library_key {
+        app.page_scroll = Some((key, list.state.offset.y));
+    }
 }
 
 const EXPANDED_ART_GAP: f32 = 10.0;
@@ -2618,6 +2673,7 @@ mod ordering_tests {
             app,
             selected_sort(app, Filter::Playlists),
             needle,
+            app.settings.library_by_you,
             &mut entries,
         );
         order_entries(
@@ -3044,7 +3100,7 @@ mod ordering_tests {
         app.collapsed_folders = vec!["inner".into()];
         app.settings.pinned_contexts = vec![uri("b")];
         let mut entries = vec![];
-        folder_rows(&app, "", &mut entries);
+        folder_rows(&app, "", app.settings.library_by_you, &mut entries);
         order_entries(&app, Filter::Playlists, LibrarySort::Spotify, &mut entries);
         assert_eq!(
             entries
@@ -3061,7 +3117,7 @@ mod ordering_tests {
         );
         app.collapsed_folders.clear();
         let mut entries = vec![];
-        folder_rows(&app, "", &mut entries);
+        folder_rows(&app, "", app.settings.library_by_you, &mut entries);
         order_entries(&app, Filter::Playlists, LibrarySort::Spotify, &mut entries);
         assert_eq!(
             entries
@@ -3173,7 +3229,7 @@ mod ordering_tests {
         ];
         app.collapsed_folders = vec!["folder".into()];
         let mut entries = vec![];
-        folder_rows(&app, "", &mut entries);
+        folder_rows(&app, "", app.settings.library_by_you, &mut entries);
         order_entries(&app, Filter::Playlists, LibrarySort::Spotify, &mut entries);
         drop_playlist_row(&mut app, &entries, 0, 0, &uri("a"));
         apply_actions(&mut app);
@@ -3206,7 +3262,7 @@ mod ordering_tests {
             FolderEnd,
         ];
         let mut entries = vec![];
-        folder_rows(&app, "", &mut entries);
+        folder_rows(&app, "", app.settings.library_by_you, &mut entries);
         assert_eq!(entries[0].name, "Folder");
         assert_eq!(entries[0].subtitle, "Folder • 2 playlists");
         assert_eq!(entries[0].grid_subtitle, "2 playlists");
@@ -3393,7 +3449,7 @@ mod ordering_tests {
             .library_sort
             .insert(Filter::Playlists, LibrarySort::Spotify);
         let mut entries = vec![liked_entry(&app)];
-        folder_rows(&app, "", &mut entries);
+        folder_rows(&app, "", app.settings.library_by_you, &mut entries);
         order_entries(&app, Filter::Playlists, LibrarySort::Spotify, &mut entries);
         assert!(entries.last().unwrap().liked);
         assert_eq!(entries.last().unwrap().depth, 0);

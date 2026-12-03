@@ -664,9 +664,10 @@ pub fn popup(app: &mut App, ctx: &egui::Context) {
                         }
                     },
                 );
-                // A phone sends its sound where Android says; the system's
-                // own output switcher picks headphones or a speaker.
-                if app.local_ready && !hide_builtin && !phone {
+                // Android sends its sound where the system says; its own
+                // output switcher picks headphones or a speaker. A desktop
+                // in the phone layout still picks its output here.
+                if app.local_ready && !hide_builtin && !cfg!(target_os = "android") {
                     output_picker(app, ui);
                 }
             });

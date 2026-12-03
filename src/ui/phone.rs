@@ -1561,10 +1561,20 @@ fn seek(app: &mut App, ui: &mut egui::Ui, now: &NowPlaying) {
         width,
         None,
     ) {
-        widgets::SliderEvent::Dragging(value) => app.seek_preview = Some(value),
+        widgets::SliderEvent::Dragging(value) => {
+            app.seek_preview = Some(value);
+            // The song the drag began on: a release after the song changed
+            // must not move the new one.
+            let began = Id::new("phone-seek-song");
+            if ui.data(|data| data.get_temp::<String>(began)).is_none() {
+                ui.data_mut(|data| data.insert_temp(began, now.uri.clone()));
+            }
+        }
         widgets::SliderEvent::Committed(value) => {
             app.seek_preview = None;
-            if now.duration_ms > 0 {
+            let began = ui.data_mut(|data| data.remove_temp::<String>(Id::new("phone-seek-song")));
+            let same_song = began.is_none_or(|uri| uri == now.uri);
+            if now.duration_ms > 0 && same_song {
                 app.actions
                     .push(Action::Seek((value * now.duration_ms as f32) as u32));
             }
@@ -1723,9 +1733,12 @@ fn device_row(app: &mut App, ui: &mut egui::Ui, now: &NowPlaying) {
     let galley = ui
         .painter()
         .layout_no_wrap(shown, theme::medium(12.5), colour);
+    // Up to Share when there is one to share, else up to the queue.
+    let shares = !now.uri.is_empty();
+    let room = if shares { width - 92.0 } else { width - 52.0 };
     let device = Rect::from_min_size(
         row.min,
-        vec2((galley.size().x + 30.0).min(width - 52.0), row.height()),
+        vec2((galley.size().x + 30.0).min(room.max(0.0)), row.height()),
     );
     let response = ui.interact(device, Id::new("phone-player-device"), Sense::click());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &label));
@@ -1752,7 +1765,7 @@ fn device_row(app: &mut App, ui: &mut egui::Ui, now: &NowPlaying) {
         app.actions.push(Action::ToggleDevicesPopup);
     }
     let share = Rect::from_min_size(pos2(row.right() - 88.0, row.top()), vec2(44.0, 40.0));
-    if !now.uri.is_empty()
+    if shares
         && button_in(
             ui,
             share,
@@ -1862,10 +1875,7 @@ fn artist_card(app: &mut App, ui: &mut egui::Ui, now: &NowPlaying) {
             .get(&id)
             .is_none_or(|page| page.artist.needs_load());
         if in_view && online && needed {
-            app.artist_pages.entry(id.clone()).or_default().artist = Loadable::Loading;
-            app.backend
-                .api(crate::backend::ApiRequest::Artist { id: id.clone() });
-            app.request_contains(vec![format!("spotify:artist:{id}")]);
+            app.actions.push(Action::LoadArtistCard(id));
         }
         return;
     };
@@ -1961,18 +1971,22 @@ fn artist_card(app: &mut App, ui: &mut egui::Ui, now: &NowPlaying) {
 
 fn lyrics_card(app: &mut App, ui: &mut egui::Ui, colour: Color32) {
     // Spotify shows no card for a song without words, rather than a big
-    // empty one saying so.
-    let wordless = match &app.lyrics {
-        Loadable::Loaded(None) => true,
-        Loadable::Loaded(Some(lyrics)) => lyrics.instrumental,
-        _ => false,
-    };
+    // empty one saying so. An answer for an earlier song says nothing.
+    let current = app
+        .now_playing()
+        .is_some_and(|now| app.lyrics_uri.as_deref() == Some(now.uri.as_str()));
+    let wordless = current
+        && match &app.lyrics {
+            Loadable::Loaded(None) => true,
+            Loadable::Loaded(Some(lyrics)) => lyrics.instrumental,
+            _ => false,
+        };
     if wordless {
         return;
     }
     let palette = app.palette;
     let fill = card_fill(&palette, colour);
-    Frame::new()
+    let card = Frame::new()
         .fill(fill)
         .corner_radius(CornerRadius::same(12))
         .inner_margin(Margin::same(16))
@@ -2006,13 +2020,27 @@ fn lyrics_card(app: &mut App, ui: &mut egui::Ui, colour: Color32) {
             ui.allocate_ui(vec2(ui.available_width(), 340.0), |ui| {
                 ui.set_height(340.0);
                 super::lyrics::contents(app, ui);
-            });
+            })
+            .response
+            .rect
         });
+    // The words are asked for only once a few lines of the card are in
+    // view, not its top peeking under the controls on a tall screen, so
+    // opening Now Playing tells LRCLIB nothing about the song.
+    if card.inner.intersect(ui.clip_rect()).height() >= 120.0 {
+        app.actions.push(Action::LyricsCardShown);
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Lyrics as if they had come back for the playing song.
+    fn lyrics_for_song(app: &mut App, lyrics: Loadable<Option<crate::lyrics::Lyrics>>) {
+        app.lyrics_uri = app.now_playing().map(|now| now.uri);
+        app.lyrics = lyrics;
+    }
 
     fn luminance(colour: Color32) -> f32 {
         let linear = egui::Rgba::from(colour);
@@ -2174,6 +2202,17 @@ mod tests {
     /// A finger put down at `from`, moved by `by` over eight frames and
     /// lifted.
     fn drag(app: &mut App, ctx: &egui::Context, from: egui::Pos2, by: egui::Vec2) {
+        drag_lifting(app, ctx, from, by, by);
+    }
+
+    /// A drag `by` that lifts at `lift`, moving there in the lifting frame.
+    fn drag_lifting(
+        app: &mut App,
+        ctx: &egui::Context,
+        from: egui::Pos2,
+        by: egui::Vec2,
+        lift: egui::Vec2,
+    ) {
         let touch = |phase, pos| egui::Event::Touch {
             device_id: egui::TouchDeviceId(1),
             id: egui::TouchId(0),
@@ -2209,15 +2248,18 @@ mod tests {
                 ],
             );
         }
-        frame(
-            app,
-            ctx,
-            vec![
-                touch(egui::TouchPhase::End, at),
-                button(at, false),
-                egui::Event::PointerGone,
-            ],
-        );
+        let lifted = from + lift;
+        let mut last = Vec::new();
+        if lifted != at {
+            last.push(touch(egui::TouchPhase::Move, lifted));
+            last.push(egui::Event::PointerMoved(lifted));
+        }
+        last.extend([
+            touch(egui::TouchPhase::End, lifted),
+            button(lifted, false),
+            egui::Event::PointerGone,
+        ]);
+        frame(app, ctx, last);
     }
 
     /// A sideways swipe on a shelf moves the shelf's cards and leaves the
@@ -2934,7 +2976,13 @@ mod tests {
             !shown.keys().any(|words| words.contains("this computer")),
             "{shown:?}"
         );
-        assert!(!shown.contains_key("Audio output"), "{shown:?}");
+        // Android plays through the system's output; phone mode on a
+        // computer still has the computer's outputs to choose from.
+        assert_eq!(
+            shown.contains_key("Audio output"),
+            !cfg!(target_os = "android"),
+            "{shown:?}"
+        );
         assert!(
             shown.contains_key("On your network, tap to connect"),
             "{shown:?}"
@@ -3382,7 +3430,7 @@ mod tests {
             "it counts no songs: {shown:?}"
         );
         let add = *shown
-            .get("Add to this playlist")
+            .get("Find songs to add")
             .unwrap_or_else(|| panic!("no way to add songs: {shown:?}"));
         app.actions.clear();
         tap(&mut app, &ctx, add + vec2(6.0, 6.0));
@@ -3390,7 +3438,7 @@ mod tests {
             app.actions
                 .iter()
                 .any(|action| matches!(action, Action::FocusSearch)),
-            "Add to this playlist did not open Search: {:?}",
+            "Find songs to add did not open Search: {:?}",
             app.actions
         );
         let _ = std::fs::remove_dir_all(root);
@@ -3499,10 +3547,56 @@ mod tests {
         assert!(app.believed_playing());
         app.apply(Action::SetSleepTimer(Some(SleepChoice::EndOfTrack)), &ctx);
         let uri = app.now_playing().expect("a song").uri;
-        assert!(matches!(&app.sleep_timer, Some(SleepDeadline::EndOf(held)) if *held == uri));
-        app.sleep_timer = Some(SleepDeadline::EndOf("spotify:track:before".into()));
+        assert!(
+            matches!(&app.sleep_timer, Some(SleepDeadline::EndOf { uri: held, .. }) if *held == uri)
+        );
+        app.sleep_timer = Some(SleepDeadline::EndOf {
+            uri: "spotify:track:before".into(),
+            before: None,
+        });
         app.background_frame(&ctx);
         assert!(app.sleep_timer.is_none() && !app.believed_playing());
+
+        // After Next the coming song shows before the device plays it: the
+        // timer waits for that song instead of ending on the old one.
+        app.sleep_pause_check = None;
+        app.apply(Action::TogglePlay, &ctx);
+        let live = app.now_playing().expect("a song").uri;
+        app.sleep_timer = Some(SleepDeadline::EndOf {
+            uri: "spotify:track:coming".into(),
+            before: Some(live),
+        });
+        app.background_frame(&ctx);
+        assert!(app.sleep_timer.is_some(), "the timer ended before its song");
+        assert!(app.believed_playing());
+
+        // A Pause from the lock screen that lands with the timer's end
+        // leaves the music paused, not toggled back on.
+        app.sleep_timer = Some(SleepDeadline::At(
+            std::time::Instant::now() - std::time::Duration::from_secs(1),
+        ));
+        app.actions.push(Action::TogglePlay);
+        app.background_frame(&ctx);
+        assert!(app.sleep_timer.is_none());
+        assert!(!app.believed_playing(), "the timer played the music again");
+
+        // A device that refused the pause is paused again a little later.
+        app.sleep_timer = None;
+        app.apply(Action::TogglePlay, &ctx);
+        app.sleep_timer = Some(SleepDeadline::At(
+            std::time::Instant::now() - std::time::Duration::from_secs(1),
+        ));
+        app.background_frame(&ctx);
+        assert!(app.sleep_pause_check.is_some(), "no check that it paused");
+        app.apply(Action::TogglePlay, &ctx);
+        assert!(app.believed_playing());
+        app.sleep_pause_check = Some(std::time::Instant::now() - std::time::Duration::from_secs(1));
+        app.background_frame(&ctx);
+        assert!(
+            !app.believed_playing(),
+            "the refused pause was not tried again"
+        );
+        assert!(app.sleep_pause_check.is_none());
 
         // An hour reads as one, and turning the timer off says so.
         let said = |app: &App| app.toasts.last().map(|toast| toast.message.clone());
@@ -3511,6 +3605,197 @@ mod tests {
         app.apply(Action::SetSleepTimer(None), &ctx);
         assert!(app.sleep_timer.is_none());
         assert_eq!(said(&app).as_deref(), Some("Sleep timer turned off"));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// A seek dragged on one song and let go after the next one began does
+    /// not move the new song; the same drag on one song seeks it.
+    #[cfg(feature = "demo")]
+    #[test]
+    fn a_seek_let_go_on_another_song_is_dropped() {
+        let (mut app, ctx, root) = demo_phone("phone-seek-song-change");
+        ctx.enable_accesskit();
+        app.apply(Action::SetPhonePlayer(true), &ctx);
+        for _ in 0..3 {
+            frame(&mut app, &ctx, Vec::new());
+        }
+        let output = frame(&mut app, &ctx, Vec::new());
+        let tree = output.platform_output.accesskit_update.expect("a tree");
+        let bar = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some("Playback position (%)"))
+            .and_then(|(_, node)| node.bounds())
+            .expect("no seek bar");
+        let y = ((bar.y0 + bar.y1) / 2.0) as f32;
+        let from = egui::pos2((bar.x0 + (bar.x1 - bar.x0) * 0.2) as f32, y);
+        let to = egui::pos2((bar.x0 + (bar.x1 - bar.x0) * 0.7) as f32, y);
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        for change_song in [true, false] {
+            app.actions.clear();
+            frame(
+                &mut app,
+                &ctx,
+                vec![egui::Event::PointerMoved(from), button(from, true)],
+            );
+            for step in 1..=4 {
+                let at = from + (to - from) * step as f32 / 4.0;
+                frame(&mut app, &ctx, vec![egui::Event::PointerMoved(at)]);
+            }
+            if change_song {
+                let before = app.now_playing().map(|now| now.uri);
+                app.apply(Action::Next, &ctx);
+                frame(&mut app, &ctx, Vec::new());
+                assert_ne!(app.now_playing().map(|now| now.uri), before);
+            }
+            frame(
+                &mut app,
+                &ctx,
+                vec![button(to, false), egui::Event::PointerGone],
+            );
+            let seeks = app
+                .actions
+                .iter()
+                .filter(|a| matches!(a, Action::Seek(_)))
+                .count();
+            if change_song {
+                assert_eq!(seeks, 0, "the new song was seeked: {:?}", app.actions);
+            } else {
+                assert_eq!(seeks, 1, "no seek: {:?}", app.actions);
+            }
+            for _ in 0..3 {
+                frame(&mut app, &ctx, Vec::new());
+            }
+        }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// A playlist's search icon opens "Find in playlist", which filters
+    /// its songs as on Spotify's phone app; the field is not there before.
+    #[cfg(feature = "demo")]
+    #[test]
+    fn a_playlist_can_be_searched_on_the_phone() {
+        let (mut app, ctx, root) = demo_phone("phone-find-in-playlist");
+        ctx.enable_accesskit();
+        app.open(Page::Playlist("pl1".into()));
+        for action in std::mem::take(&mut app.actions) {
+            app.apply(action, &ctx);
+        }
+        for _ in 0..3 {
+            frame(&mut app, &ctx, Vec::new());
+        }
+        let output = frame(&mut app, &ctx, Vec::new());
+        assert!(!text_positions(&output).contains_key("Find in playlist"));
+        let tree = output.platform_output.accesskit_update.expect("a tree");
+        let find = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some("Find in list"))
+            .and_then(|(_, node)| node.bounds())
+            .map(|b| egui::pos2(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32))
+            .expect("no search icon on the playlist");
+        tap(&mut app, &ctx, find);
+        let shown = text_positions(&frame(&mut app, &ctx, Vec::new()));
+        assert!(shown.contains_key("Find in playlist"), "{shown:?}");
+        frame(&mut app, &ctx, Vec::new());
+        frame(&mut app, &ctx, vec![egui::Event::Text("rose".into())]);
+        frame(&mut app, &ctx, Vec::new());
+        assert_eq!(app.playlist_pages["pl1"].filter, "rose");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// Your Library keeps its place when Android makes the window afresh,
+    /// as the other pages do.
+    #[cfg(feature = "demo")]
+    #[test]
+    fn your_library_keeps_its_place_through_a_new_window() {
+        let (mut app, ctx, root) = demo_phone("phone-library-scroll");
+        app.open(Page::Library);
+        let key = Page::Library.encode();
+        app.restore_scroll = Some((key.clone(), 120.0));
+        for _ in 0..3 {
+            frame(&mut app, &ctx, Vec::new());
+        }
+        let place = |app: &App| {
+            app.page_scroll
+                .as_ref()
+                .filter(|(at, _)| *at == key)
+                .map(|at| at.1)
+        };
+        assert_eq!(place(&app), Some(120.0));
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        crate::theme::apply(&ctx, &app.palette);
+        for _ in 0..3 {
+            frame(&mut app, &ctx, Vec::new());
+        }
+        assert_eq!(place(&app), Some(120.0), "the new window lost the place");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// Home's Podcasts view with nothing to show says so and offers a way
+    /// to find some, rather than an empty page.
+    #[cfg(feature = "demo")]
+    #[test]
+    fn an_empty_podcasts_view_says_so() {
+        let (mut app, ctx, root) = demo_phone("phone-podcasts-empty");
+        app.home.podcasts.clear();
+        app.home.podcasts_answered = true;
+        app.home_shelves = crate::model::HomeShelves::Podcasts;
+        app.open(Page::Home);
+        frame(&mut app, &ctx, Vec::new());
+        let shown = text_positions(&frame(&mut app, &ctx, Vec::new()));
+        assert!(shown.contains_key("No podcasts yet"), "{shown:?}");
+        let find = *shown.get("Find podcasts").expect("no way to find podcasts");
+        app.actions.clear();
+        tap(&mut app, &ctx, find + vec2(4.0, 6.0));
+        assert!(
+            app.actions.iter().any(|a| matches!(a, Action::FocusSearch)),
+            "{:?}",
+            app.actions
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// A playlist made in the demo with songs (a saved queue) holds them
+    /// at once, as there is no server to add them.
+    #[cfg(feature = "demo")]
+    #[test]
+    fn a_demo_playlist_keeps_the_songs_it_was_made_with() {
+        let (mut app, ctx, root) = demo_phone("phone-demo-made-songs");
+        let uri = app.now_playing().expect("a song").uri;
+        app.apply(
+            Action::CreatePlaylist {
+                name: "Saved queue".into(),
+                public: false,
+                add_uris: vec![uri.clone()],
+            },
+            &ctx,
+        );
+        let Page::Playlist(id) = app.page().clone() else {
+            panic!("the new playlist did not open: {:?}", app.page());
+        };
+        let page = &app.playlist_pages[&id];
+        let rows: Vec<&str> = page
+            .items
+            .items
+            .iter()
+            .filter_map(|row| row.item.as_ref().map(|item| item.uri()))
+            .collect();
+        assert_eq!(rows, [uri.as_str()]);
+        assert_eq!(
+            page.playlist
+                .get()
+                .and_then(|p| p.tracks.as_ref())
+                .map(|t| t.total),
+            Some(1)
+        );
+        assert!(app.new_playlist_songs.is_none());
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -3929,7 +4214,7 @@ mod tests {
                     app.apply(action, &ctx);
                 }
                 app.set_phone_player(player);
-                app.lyrics = Loadable::Loaded(None);
+                lyrics_for_song(app, Loadable::Loaded(None));
                 for _ in 0..4 {
                     frame(app, &ctx, Vec::new());
                 }
@@ -4180,6 +4465,11 @@ mod tests {
         assert!(paths.is_empty(), "app folders shown on a phone: {paths:?}");
         let computer_words: Vec<_> = seen
             .iter()
+            // Phone mode on a computer still uses the computer's proxy
+            // settings, so the proxy note keeps their words there.
+            .filter(|words| {
+                cfg!(target_os = "android") || !words.starts_with("Off ignores environment")
+            })
             .filter(|words| {
                 ["macOS", "Windows", "Linux", "environment variable"]
                     .iter()
@@ -4537,6 +4827,7 @@ mod tests {
             let (mut app, ctx, root) = demo_phone("phone-every-screen");
             crate::demo::apply_flags(&mut app, page, surface);
             let mut words = Vec::new();
+            let mut shelves: Vec<Rect> = Vec::new();
             for _ in 0..4 {
                 for action in std::mem::take(&mut app.actions) {
                     app.apply(action, &ctx);
@@ -4552,6 +4843,11 @@ mod tests {
                     |ui| super::super::show(&mut app, ui),
                 );
                 output.textures_delta.clear();
+                shelves = ctx
+                    .data(|data| {
+                        data.get_temp::<Vec<Rect>>(Id::new(super::super::touch::SIDEWAYS_DRAWN))
+                    })
+                    .unwrap_or_default();
                 words = output
                     .shapes
                     .iter()
@@ -4571,11 +4867,15 @@ mod tests {
                     .collect();
             }
             for (text, rect, clip) in words {
-                // A shelf's clip stops at the screen edge; the page's own
-                // words never reach it.
+                // A sideways shelf may cut its last card's words at the
+                // screen's edge; any other words must stay on the screen.
                 let shelf = clip.right() <= WIDTH + 0.5
                     && clip.left() >= -0.5
-                    && rect.right() > clip.right();
+                    && rect.right() > clip.right()
+                    && shelves.iter().any(|shelf| {
+                        shelf.y_range().contains(rect.center().y)
+                            && shelf.x_range().contains(rect.left())
+                    });
                 if rect.left() < -0.5 || (rect.right() > WIDTH + 0.5 && !shelf) {
                     off.push(format!("{page:?} {surface:?}: {text:?} at {rect:?}"));
                 }
@@ -4786,7 +5086,7 @@ mod tests {
                 app.apply(action, &ctx);
             }
             app.set_phone_player(player);
-            app.lyrics = Loadable::Loaded(None);
+            lyrics_for_song(&mut app, Loadable::Loaded(None));
             for _ in 0..4 {
                 frame(&mut app, &ctx, Vec::new());
             }
@@ -5040,7 +5340,10 @@ mod tests {
         let (mut app, ctx, root) = demo_phone("phone-player-swipe");
         app.set_phone_player(true);
         // The words make the player longer than the screen.
-        app.lyrics = Loadable::Loaded(Some(crate::demo::sample_lyrics()));
+        lyrics_for_song(
+            &mut app,
+            Loadable::Loaded(Some(crate::demo::sample_lyrics())),
+        );
         for _ in 0..3 {
             frame(&mut app, &ctx, Vec::new());
         }
@@ -5072,7 +5375,7 @@ mod tests {
         let (mut app, ctx, root) = demo_phone("phone-player-share");
         ctx.enable_accesskit();
         app.set_phone_player(true);
-        app.lyrics = Loadable::Loaded(None);
+        lyrics_for_song(&mut app, Loadable::Loaded(None));
         let now = app.now_playing().expect("the demo plays a song");
         for _ in 0..3 {
             frame(&mut app, &ctx, Vec::new());
@@ -5113,7 +5416,7 @@ mod tests {
         // Tall enough for the whole menu, which otherwise scrolls.
         SCREEN.with(|screen| screen.set(vec2(412.0, 1600.0)));
         app.set_phone_player(true);
-        app.lyrics = Loadable::Loaded(None);
+        lyrics_for_song(&mut app, Loadable::Loaded(None));
         for _ in 0..3 {
             frame(&mut app, &ctx, Vec::new());
         }
@@ -5186,7 +5489,7 @@ mod tests {
     fn a_swipe_on_the_players_cover_changes_the_song() {
         let (mut app, ctx, root) = demo_phone("phone-cover-swipe");
         app.set_phone_player(true);
-        app.lyrics = Loadable::Loaded(None);
+        lyrics_for_song(&mut app, Loadable::Loaded(None));
         for _ in 0..3 {
             frame(&mut app, &ctx, Vec::new());
         }
@@ -5437,6 +5740,18 @@ mod tests {
                 frame(&mut app, &ctx, Vec::new());
             }
         }
+        // Past the mark, then back under it as the finger lifts: the lift
+        // decides, so nothing is queued.
+        app.actions.clear();
+        drag_lifting(&mut app, &ctx, from, vec2(140.0, 0.0), vec2(60.0, 0.0));
+        frame(&mut app, &ctx, Vec::new());
+        assert!(
+            !app.actions
+                .iter()
+                .any(|a| matches!(a, Action::AddToQueue { .. })),
+            "a swipe taken back was queued: {:?}",
+            app.actions
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -5506,7 +5821,7 @@ mod tests {
     fn the_player_has_a_card_about_the_artist() {
         let (mut app, ctx, root) = demo_phone("phone-player-artist");
         app.set_phone_player(true);
-        app.lyrics = Loadable::Loaded(None);
+        lyrics_for_song(&mut app, Loadable::Loaded(None));
         for _ in 0..3 {
             frame(&mut app, &ctx, Vec::new());
         }
@@ -5537,7 +5852,7 @@ mod tests {
     fn the_player_ends_with_up_next_under_a_sticky_bar() {
         let (mut app, ctx, root) = demo_phone("phone-player-up-next");
         app.set_phone_player(true);
-        app.lyrics = Loadable::Loaded(None);
+        lyrics_for_song(&mut app, Loadable::Loaded(None));
         let now = app.now_playing().expect("the demo plays a song");
         let next = app
             .queue
@@ -5682,6 +5997,129 @@ mod tests {
             "no playlist made: {:?}",
             app.actions
         );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// With the keyboard up the screen is short; Create must still be in
+    /// reach, by a swipe if not at once, and work when tapped.
+    #[cfg(feature = "demo")]
+    #[test]
+    fn a_new_playlist_can_be_made_on_a_short_screen() {
+        let (mut app, ctx, root) = demo_phone("phone-create-short");
+        app.dialog = Some(crate::model::Dialog::CreatePlaylist {
+            name: String::new(),
+            public: false,
+            add_uris: Vec::new(),
+        });
+        let height = 300.0;
+        let run = |app: &mut App, events: Vec<egui::Event>| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(412.0, height))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    show(app, ui);
+                    super::super::dialogs::show(app, ui.ctx());
+                },
+            );
+            output.textures_delta.clear();
+            output
+        };
+        let touch = |phase, pos| egui::Event::Touch {
+            device_id: egui::TouchDeviceId(1),
+            id: egui::TouchId(0),
+            phase,
+            pos,
+            force: None,
+        };
+        let press = |at: egui::Pos2, pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        for _ in 0..3 {
+            run(&mut app, Vec::new());
+        }
+        let mut made = false;
+        for _ in 0..4 {
+            let output = run(&mut app, Vec::new());
+            let buttons: Vec<egui::Pos2> = output
+                .shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::Shape::Text(text)
+                        if text.galley.text() == "Create"
+                            && clipped.clip_rect.contains(text.pos + vec2(4.0, 6.0))
+                            && text.pos.y + 6.0 < height =>
+                    {
+                        Some(text.pos + vec2(4.0, 6.0))
+                    }
+                    _ => None,
+                })
+                .collect();
+            for at in buttons {
+                run(
+                    &mut app,
+                    vec![
+                        touch(egui::TouchPhase::Start, at),
+                        egui::Event::PointerMoved(at),
+                        press(at, true),
+                    ],
+                );
+                run(
+                    &mut app,
+                    vec![
+                        touch(egui::TouchPhase::End, at),
+                        press(at, false),
+                        egui::Event::PointerGone,
+                    ],
+                );
+            }
+            if app
+                .actions
+                .iter()
+                .any(|action| matches!(action, Action::CreatePlaylist { .. }))
+            {
+                made = true;
+                break;
+            }
+            // Swipe the form up by most of a screen.
+            let from = egui::pos2(206.0, height - 40.0);
+            run(
+                &mut app,
+                vec![
+                    touch(egui::TouchPhase::Start, from),
+                    egui::Event::PointerMoved(from),
+                    press(from, true),
+                ],
+            );
+            let mut at = from;
+            for step in 1..=8 {
+                at = from - vec2(0.0, 200.0 * step as f32 / 8.0);
+                run(
+                    &mut app,
+                    vec![
+                        touch(egui::TouchPhase::Move, at),
+                        egui::Event::PointerMoved(at),
+                    ],
+                );
+            }
+            run(
+                &mut app,
+                vec![
+                    touch(egui::TouchPhase::End, at),
+                    press(at, false),
+                    egui::Event::PointerGone,
+                ],
+            );
+            for _ in 0..30 {
+                run(&mut app, Vec::new());
+            }
+        }
+        assert!(made, "Create was out of reach on a {height} point screen");
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -6025,11 +6463,14 @@ mod tests {
 
         app.set_phone_player(true);
         // A song without words has no lyrics card, as in Spotify.
-        app.lyrics = Loadable::Loaded(None);
+        lyrics_for_song(&mut app, Loadable::Loaded(None));
         let player = drawn(&mut app, &ctx);
         assert!(player.contains(&title));
         assert!(!player.iter().any(|text| text == "Lyrics"), "{player:?}");
-        app.lyrics = Loadable::Loaded(Some(crate::demo::sample_lyrics()));
+        lyrics_for_song(
+            &mut app,
+            Loadable::Loaded(Some(crate::demo::sample_lyrics())),
+        );
         let player = drawn(&mut app, &ctx);
         assert!(player.iter().any(|text| text == "Lyrics"), "{player:?}");
         assert!(
@@ -6041,6 +6482,43 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    /// Opening Now Playing tells the lyrics service nothing; the card asks
+    /// for the words only once it is scrolled into view.
+    #[cfg(feature = "demo")]
+    #[test]
+    fn lyrics_are_asked_for_only_when_their_card_shows() {
+        let (mut app, ctx, root) = demo_phone("phone-lyrics-ask");
+        app.lyrics_uri = None;
+        app.lyrics = Loadable::NotLoaded;
+        app.actions.clear();
+        app.set_phone_player(true);
+        let _ = drawn(&mut app, &ctx);
+        assert!(
+            !app.actions
+                .iter()
+                .any(|action| matches!(action, Action::LyricsCardShown)),
+            "the card is below the fold"
+        );
+        app.actions.clear();
+        let tall = Rect::from_min_size(egui::Pos2::ZERO, vec2(412.0, 4000.0));
+        for _ in 0..2 {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(tall),
+                    ..Default::default()
+                },
+                |ui| show(&mut app, ui),
+            );
+            output.textures_delta.clear();
+        }
+        assert!(
+            app.actions
+                .iter()
+                .any(|action| matches!(action, Action::LyricsCardShown))
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     /// After a scroll, the lyrics card's Follow button takes untimed lyrics
     /// back to following the song.
     #[cfg(feature = "demo")]
@@ -6048,6 +6526,7 @@ mod tests {
     fn the_lyrics_cards_follow_button_resumes_following() {
         let (mut app, ctx, root) = demo_phone("phone-follow");
         app.set_phone_player(true);
+        app.lyrics_uri = app.now_playing().map(|now| now.uri);
         app.lyrics = Loadable::Loaded(Some(crate::lyrics::Lyrics {
             lines: ["One", "Two", "Three"]
                 .map(|text| crate::lyrics::Line {

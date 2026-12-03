@@ -41,6 +41,11 @@ use crate::theme::{self, Icon};
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let ctx = ui.ctx().clone();
     let ctx = &ctx;
+    // A desktop's touch screen follows the finger too, so its shelves and
+    // chip rows know a sideways swipe; the phone does this in its own show.
+    if !phone::enabled() && ctx.input(|input| input.has_touch_screen()) {
+        touch::follow(ctx);
+    }
     keys::handle(app, ctx);
     for path in winamp::dropped_skins(ctx) {
         app.actions.push(Action::InstallSkin(path));

@@ -385,7 +385,16 @@ fn contents(app: &mut App, ui: &mut egui::Ui, compact: bool) {
     // The phone names the source in the heading over its songs instead,
     // as Spotify's app does.
     let phone = super::phone::enabled();
-    if let Some(from) = app.playing_from().filter(|_| current.is_some() && !phone) {
+    // Unless the phone has no "Next from" heading to name it: only queued
+    // songs are left, so the source is named here as on a desktop.
+    let next_from_heading = phone && {
+        let queue_len = app.queue.get().map_or(0, |queue| queue.queue.len());
+        queue_len > app.queued_rows_len().min(queue_len)
+    };
+    if let Some(from) = app
+        .playing_from()
+        .filter(|_| current.is_some() && !next_from_heading)
+    {
         ui.horizontal(|ui| {
             theme::text(
                 ui,
@@ -593,7 +602,21 @@ fn contents(app: &mut App, ui: &mut egui::Ui, compact: bool) {
             )
             .into_owned(),
         };
-        theme::text(ui, heading, theme::semibold(14.0), palette.text);
+        // The phone's heading opens where the songs come from.
+        let page = app
+            .playing_from()
+            .filter(|_| super::phone::enabled())
+            .and_then(|from| from.page);
+        match page {
+            Some(page) => {
+                if theme::link(ui, heading, theme::semibold(14.0), palette.text).clicked() {
+                    app.actions.push(Action::Open(page));
+                }
+            }
+            None => {
+                theme::text(ui, heading, theme::semibold(14.0), palette.text);
+            }
+        }
         ui.add_space(4.0);
         widgets::virtual_rows(ui, queue_len - queued_len, row_height, |ui, index| {
             queue_row(app, ui, queued_len + index, compact, 0.0);

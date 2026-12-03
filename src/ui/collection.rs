@@ -427,12 +427,39 @@ pub fn actions_row(
 ) {
     let is_filtered = filter.as_ref().is_some_and(|f| !f.trim().is_empty());
     if super::phone::enabled() {
+        let filter_id = egui::Id::new(("collection-filter", actions.name));
+        let mut finding = is_filtered
+            || ui.memory(|memory| memory.has_focus(filter_id))
+            || ui
+                .data(|data| data.get_temp::<bool>(filter_id.with("open")))
+                .unwrap_or(false);
         // Spotify's phone pages: saving and the menu on the left, shuffle
         // and the big play button on the right.
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 18.0;
             saved_buttons(app, ui, &actions);
             more_button(app, ui, &actions);
+            // Finding a song in the list, which opens its field below.
+            if filter.is_some()
+                && theme::icon_button(
+                    ui,
+                    Icon::Search,
+                    24.0,
+                    if finding {
+                        app.palette.text
+                    } else {
+                        app.palette.secondary
+                    },
+                    app.palette.text,
+                    &gettext(app.locale, "Find in list"),
+                )
+                .clicked()
+            {
+                finding = !finding;
+                // The field takes the keyboard on the next frame, once the
+                // tap that opened it has let go of the focus.
+                ui.data_mut(|data| data.insert_temp(filter_id.with("focus"), finding));
+            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 18.0;
                 // An empty list has nothing to play, so, as in Spotify's
@@ -452,6 +479,31 @@ pub fn actions_row(
                 shuffle_button(app, ui, &actions);
             });
         });
+        // Spotify's "Find in playlist", which filters the songs below. It
+        // stays while it holds text or the keyboard.
+        if let Some(filter) = filter.filter(|_| finding) {
+            ui.add_space(10.0);
+            let palette = app.palette;
+            let locale = app.locale;
+            let width = ui.available_width();
+            let liked = actions
+                .play_uri
+                .as_deref()
+                .is_some_and(|uri| uri.ends_with(":collection"));
+            let hint = if liked {
+                gettext(locale, "Find in Liked Songs")
+            } else {
+                gettext(locale, "Find in playlist")
+            };
+            let focus = ui
+                .data_mut(|data| data.remove_temp::<bool>(filter_id.with("focus")))
+                .unwrap_or(false);
+            widgets::search_field(ui, &palette, locale, filter_id, filter, &hint, width);
+            if focus {
+                ui.memory_mut(|memory| memory.request_focus(filter_id));
+            }
+        }
+        ui.data_mut(|data| data.insert_temp(filter_id.with("open"), finding));
         ui.add_space(14.0);
         return;
     }
@@ -493,7 +545,9 @@ pub(crate) fn pinned_play(ui: &mut egui::Ui, bar_foot: f32, button: impl FnOnce(
     );
     if natural.center().y < bar_foot {
         ui.allocate_space(egui::vec2(side, side));
+        // The button keeps its row's state: an offline page's is off.
         egui::Area::new(egui::Id::new("phone-pinned-play"))
+            .enabled(ui.is_enabled())
             .order(egui::Order::Middle)
             .fixed_pos(egui::pos2(natural.left(), bar_foot - side / 2.0))
             .show(ui.ctx(), button);
@@ -1353,7 +1407,7 @@ fn table_contents(app: &mut App, ui: &mut egui::Ui, table: Table<'_>) {
             );
             ui.add_space(16.0);
             let add = egui::Button::new(
-                egui::RichText::new(gettext(locale, "Add to this playlist"))
+                egui::RichText::new(gettext(locale, "Find songs to add"))
                     .font(theme::bold(15.0))
                     .color(egui::Color32::BLACK),
             )

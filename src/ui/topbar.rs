@@ -533,9 +533,14 @@ pub(crate) fn search_box_styled(app: &mut App, ui: &mut egui::Ui, width: f32, ty
         .is_some_and(|range| !range.is_empty());
     // The phone's is Spotify's white box with dark text.
     let response = if super::phone::enabled() && typing {
+        // Its own light text, so the light theme's dark text does not
+        // vanish into the dark box.
         let dark = crate::theme::Palette {
             surface: egui::Color32::from_rgb(0x2a, 0x2a, 0x2a),
             surface_hover: egui::Color32::from_rgb(0x2a, 0x2a, 0x2a),
+            text: egui::Color32::WHITE,
+            secondary: egui::Color32::from_rgb(0xb3, 0xb3, 0xb3),
+            dim: egui::Color32::from_rgb(0xa7, 0xa7, 0xa7),
             ..palette
         };
         super::widgets::search_field_sized(

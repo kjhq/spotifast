@@ -652,7 +652,7 @@ pub fn icon_button(
         paint_icon(ui, icon, rect, size * scale, tint);
     }
     focus_ring(ui, &response);
-    let response = finger_band(ui, response, tooltip);
+    let response = finger_band(ui, response);
     if tooltip.is_empty() {
         response
     } else {
@@ -808,7 +808,7 @@ pub fn pill_button(ui: &mut egui::Ui, palette: &Palette, label: &str, primary: b
         ui.painter().galley(pos, galley, color);
     }
     focus_ring(ui, &response);
-    finger_band(ui, response, label)
+    finger_band(ui, response)
 }
 
 /// A muted button with an icon and label, for row and header actions.
@@ -911,7 +911,7 @@ fn soft_button_inner(
         focus_ring(ui, &dismiss);
         return (response, dismissed);
     }
-    (finger_band(ui, response, label), dismissed)
+    (finger_band(ui, response), dismissed)
 }
 
 /// Asks for the next frame `interval` from now.
@@ -1036,8 +1036,8 @@ pub const PHONE_TAP: f32 = 32.0;
 pub const PHONE_MIN_TARGET: f32 = 40.0;
 
 /// On the phone, widens a small button's response to a finger's band
-/// around it, named as the button is, without moving anything around it.
-pub fn finger_band(ui: &mut egui::Ui, response: Response, label: &str) -> Response {
+/// around it, without moving anything around it.
+pub fn finger_band(ui: &mut egui::Ui, response: Response) -> Response {
     let rect = response.rect;
     if !crate::ui::phone::enabled()
         || (rect.width() >= PHONE_MIN_TARGET && rect.height() >= PHONE_MIN_TARGET)
@@ -1051,8 +1051,18 @@ pub fn finger_band(ui: &mut egui::Ui, response: Response, label: &str) -> Respon
             rect.height().max(PHONE_MIN_TARGET),
         ),
     );
-    let tap = ui.interact(band, response.id.with("finger"), Sense::click());
-    tap.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label));
+    // Clicks only: the button itself keeps the keyboard focus, its ring
+    // and its name, so the band adds no second stop or a nameless twin.
+    let tap = ui.interact(band, response.id.with("finger"), Sense::CLICK);
+    // A screen reader's finger finds the button over the whole band.
+    ui.ctx().accesskit_node_builder(response.id, |node| {
+        node.set_bounds(egui::accesskit::Rect {
+            x0: band.min.x.into(),
+            y0: band.min.y.into(),
+            x1: band.max.x.into(),
+            y1: band.max.y.into(),
+        });
+    });
     response.union(tap)
 }
 

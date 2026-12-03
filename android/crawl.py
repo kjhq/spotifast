@@ -47,6 +47,17 @@ from PIL import Image, ImageChops, ImageDraw
 PACKAGE = "dev.kjhq.spotifast"
 
 
+# PlaybackState's numbers, which older Android images print alone.
+STATE_NAMES = {"0": "NONE", "1": "STOPPED", "2": "PAUSED", "3": "PLAYING", "6": "BUFFERING"}
+
+
+def playback_state(text: str) -> str:
+    """The state's name from "PLAYING(3), ..." or, before Android 13, "3, ..."."""
+    head = text.split(",", 1)[0].strip()
+    name = head.split("(", 1)[0]
+    return STATE_NAMES.get(name, name)
+
+
 @dataclass
 class Crawl:
     agent_device: str
@@ -159,7 +170,7 @@ class Crawl:
             if line.strip() == f"package={PACKAGE}":
                 for detail in dump[index : index + 14]:
                     if "state=PlaybackState {state=" in detail:
-                        state = detail.split("state=PlaybackState {state=", 1)[1].split("(", 1)[0]
+                        state = playback_state(detail.split("state=PlaybackState {state=", 1)[1])
                     if "description=" in detail:
                         song = detail.split("description=", 1)[1].split(",", 1)[0]
                 break

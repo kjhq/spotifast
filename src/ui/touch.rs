@@ -9,8 +9,13 @@
 
 use egui::{Context, Id, Pos2, Rect};
 
-/// How far a finger travels before its direction counts, in points.
-const SLOP: f32 = 8.0;
+/// How far a finger travels before its direction counts: egui's own
+/// distance before a press becomes a drag, so the direction is known by
+/// the first frame anything drags, and a sideways swipe never moves the
+/// page a little first.
+fn slop(ctx: &Context) -> f32 {
+    ctx.options(|options| options.input_options.max_click_dist)
+}
 
 /// Kinetic scrolling's slowdown, in points per second squared, as egui's own
 /// scroll areas use.
@@ -30,6 +35,9 @@ pub enum Axis {
 struct Gesture {
     origin: Option<Pos2>,
     axis: Option<Axis>,
+    /// The finger has lifted this frame: the gesture is kept one frame
+    /// more, so a shelf can fling with the release's speed.
+    lifted: bool,
 }
 
 fn gesture_id() -> Id {
@@ -71,6 +79,16 @@ pub fn update(ctx: &Context) {
     if ctx.options(|options| options.input_options.max_click_duration) != LONG_PRESS {
         ctx.options_mut(|options| options.input_options.max_click_duration = LONG_PRESS);
     }
+    follow(ctx);
+}
+
+/// Follows the finger's gesture for this frame, without the phone's
+/// shorter long press: a desktop's touch screen calls this, so its shelves
+/// and chip rows know a sideways swipe too.
+pub fn follow(ctx: &Context) {
+    note_source(ctx);
+    #[cfg(test)]
+    ctx.data_mut(|data| data.remove_temp::<Vec<Rect>>(Id::new(SIDEWAYS_DRAWN)));
     // A resting finger sends no events, so without a frame now and then
     // egui never sees it held long enough and the lift reads as a tap.
     if ctx.input(|input| input.any_touches() && input.pointer.primary_down()) {
@@ -83,23 +101,30 @@ pub fn update(ctx: &Context) {
             input.pointer.interact_pos(),
         )
     });
+    let slop = slop(ctx);
     ctx.data_mut(|data| {
         let gesture = data.get_temp_mut_or_default::<Gesture>(gesture_id());
         if !down {
-            // Kept for the frame the finger lifts, so a fling knows its way.
-            if gesture.origin.is_some() && origin.is_none() {
+            // Kept for the frame the finger lifts, so a fling knows its way;
+            // egui has forgotten where the press began by then.
+            if gesture.lifted || origin.is_some() {
                 *gesture = Gesture::default();
+            } else if gesture.origin.is_some() {
+                gesture.lifted = true;
             }
             return;
         }
-        if gesture.origin != origin {
-            *gesture = Gesture { origin, axis: None };
+        if gesture.origin != origin || gesture.lifted {
+            *gesture = Gesture {
+                origin,
+                ..Gesture::default()
+            };
         }
         if gesture.axis.is_none()
             && let (Some(origin), Some(at)) = (origin, at)
         {
             let moved = at - origin;
-            if moved.length() >= SLOP {
+            if moved.length() >= slop {
                 gesture.axis = Some(if moved.x.abs() > moved.y.abs() {
                     Axis::Horizontal
                 } else {
@@ -108,6 +133,52 @@ pub fn update(ctx: &Context) {
             }
         }
     });
+}
+
+/// Where the sideways scrollers drawn this frame are, for tests.
+#[cfg(test)]
+pub const SIDEWAYS_DRAWN: &str = "touch-sideways-drawn";
+
+fn source_id() -> Id {
+    Id::new("touch-last-source")
+}
+
+/// Records whether this frame's pointer input came from a finger or a
+/// mouse; a frame with neither keeps the last.
+fn note_source(ctx: &Context) {
+    let source = ctx.input(|input| {
+        let mut source = None;
+        for event in &input.events {
+            match event {
+                egui::Event::Touch { .. } => source = Some(true),
+                egui::Event::PointerMoved(_) | egui::Event::PointerButton { .. }
+                    if source.is_none() && !input.any_touches() =>
+                {
+                    source = Some(false);
+                }
+                _ => {}
+            }
+        }
+        source
+    });
+    if let Some(touch) = source {
+        ctx.data_mut(|data| data.insert_temp(source_id(), touch));
+    }
+}
+
+/// Whether the pointer is a finger now: the last pointer input came from
+/// the touch screen. A desktop with one keeps the mouse's drag and drop,
+/// which a finger's drag would turn into a stuck list.
+pub fn finger(ctx: &Context) -> bool {
+    ctx.data(|data| data.get_temp::<bool>(source_id()))
+        .unwrap_or(false)
+}
+
+/// Where the current gesture went down, still known on the frame the
+/// finger lifts.
+fn gesture_origin(ctx: &Context) -> Option<Pos2> {
+    ctx.data(|data| data.get_temp::<Gesture>(gesture_id()))
+        .and_then(|gesture| gesture.origin)
 }
 
 /// The direction the finger on the screen has taken, once it has.
@@ -149,9 +220,9 @@ pub fn horizontal<R>(
     let mut state = ui
         .data(|data| data.get_temp::<Sideways>(key))
         .unwrap_or_default();
-    let (origin, delta, released, velocity, dt) = ui.input(|input| {
+    let origin = gesture_origin(ui.ctx());
+    let (delta, released, velocity, dt) = ui.input(|input| {
         (
-            input.pointer.press_origin(),
             input.pointer.delta(),
             input.pointer.any_released(),
             input.pointer.velocity(),
@@ -196,6 +267,16 @@ pub fn horizontal<R>(
         area = area.horizontal_scroll_offset(state.offset.max(0.0));
     }
     let output = area.show(ui, contents);
+    // Tests tell a shelf's words, which may run past the screen's edge,
+    // from any other words, which must not.
+    #[cfg(test)]
+    ui.ctx().data_mut(|data| {
+        data.get_temp_mut_or_default::<Vec<Rect>>(Id::new(SIDEWAYS_DRAWN))
+            .push(Rect::from_min_size(
+                output.inner_rect.min,
+                egui::vec2(output.inner_rect.width(), output.content_size.y),
+            ));
+    });
     let most = (output.content_size.x - output.inner_rect.width()).max(0.0);
     state.offset = output.state.offset.x.clamp(0.0, most);
     if state.offset <= 0.0 || state.offset >= most {
@@ -325,8 +406,12 @@ mod tests {
         assert!(!vertical_allowed(&ctx));
         let up = down + Vec2::new(22.0, -90.0);
         run(&ctx, vec![press(up, false), egui::Event::PointerGone]);
+        // The lifting frame still knows the gesture, for a shelf's fling.
+        assert_eq!(axis(&ctx), Some(Axis::Horizontal));
+        assert_eq!(gesture_origin(&ctx), Some(down));
         run(&ctx, Vec::new());
         assert_eq!(axis(&ctx), None);
+        assert_eq!(gesture_origin(&ctx), None);
         // A new finger going up is vertical.
         run(
             &ctx,
@@ -338,6 +423,20 @@ mod tests {
         );
         assert_eq!(axis(&ctx), Some(Axis::Vertical));
         assert!(vertical_allowed(&ctx));
+        run(&ctx, vec![press(down, false), egui::Event::PointerGone]);
+        run(&ctx, Vec::new());
+
+        // The direction is known once egui would start a drag, not later,
+        // so the page never moves a little under a sideways swipe.
+        run(
+            &ctx,
+            vec![egui::Event::PointerMoved(down), press(down, true)],
+        );
+        run(
+            &ctx,
+            vec![egui::Event::PointerMoved(down + Vec2::new(6.5, 0.0))],
+        );
+        assert_eq!(axis(&ctx), Some(Axis::Horizontal));
     }
 
     #[test]

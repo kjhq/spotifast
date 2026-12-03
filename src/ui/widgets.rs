@@ -19,11 +19,12 @@ pub const CARD_GAP: f32 = 14.0;
 pub const PAGE_PADDING: f32 = 24.0;
 
 /// What a row or card senses. With a mouse it takes drags too, to drop a
-/// song on a playlist. On a touch screen that same drag is a finger
-/// scrolling the list, and a row that took it left the list stuck, so there
-/// rows and cards take taps alone and the list beneath scrolls.
+/// song on a playlist. A finger's drag is the list scrolling, and a row
+/// that took it left the list stuck, so under a finger rows and cards take
+/// taps alone and the list beneath scrolls. A desktop's touch screen goes
+/// by the input in use: its mouse still drags songs.
 pub fn row_sense(ui: &Ui) -> Sense {
-    if super::phone::enabled() || ui.input(|input| input.has_touch_screen()) {
+    if super::phone::enabled() || super::touch::finger(ui.ctx()) {
         Sense::click()
     } else {
         Sense::click_and_drag()
@@ -2249,13 +2250,46 @@ fn row_swipe(ui: &Ui, rect: Rect, id: egui::Id) -> RowSwipe {
         && let (Some(origin), Some(at)) = (origin, at)
     {
         let slide = (at.x - origin.x).clamp(0.0, rect.width() * 0.6);
-        ui.ctx().data_mut(|data| data.insert_temp(key, slide));
+        ui.ctx()
+            .data_mut(|data| data.insert_temp(key, (origin.x, slide)));
         return RowSwipe::Moving(slide);
     }
-    match ui.ctx().data_mut(|data| data.remove_temp::<f32>(key)) {
-        Some(slide) if !down => RowSwipe::Released(slide),
-        _ => RowSwipe::None,
+    let Some((start, slide)) = ui
+        .ctx()
+        .data_mut(|data| data.remove_temp::<(f32, f32)>(key))
+    else {
+        return RowSwipe::None;
+    };
+    if down {
+        return RowSwipe::None;
     }
+    // Where the finger lifted, which can be short of the last frame's
+    // slide; a cancelled touch queues nothing.
+    let (lifted, cancelled) = ui.input(|input| {
+        let mut lifted = None;
+        let mut cancelled = false;
+        for event in &input.events {
+            match event {
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    ..
+                } => lifted = Some(pos.x),
+                egui::Event::Touch {
+                    phase: egui::TouchPhase::Cancel,
+                    ..
+                } => cancelled = true,
+                _ => {}
+            }
+        }
+        (lifted, cancelled)
+    });
+    if cancelled {
+        return RowSwipe::None;
+    }
+    let slide = lifted.map_or(slide, |x| (x - start).clamp(0.0, rect.width() * 0.6));
+    RowSwipe::Released(slide)
 }
 
 fn track_row_contents(
@@ -3511,9 +3545,16 @@ pub fn release_row(
         let gap = 4.0;
         let top = rect.center().y - (title.size().y + gap + subtitle.size().y) / 2.0;
         let below = top + title.size().y + gap;
-        ui.painter().galley(pos2(left, top), title, title_colour);
+        // Right-to-left lines sit at the column's right edge.
+        let at = |y: f32, galley: &egui::Galley| {
+            crate::bidi::galley_pos(
+                Rect::from_min_size(pos2(left, y), vec2(room, galley.size().y)),
+                galley,
+            )
+        };
+        ui.painter().galley(at(top, &title), title, title_colour);
         ui.painter()
-            .galley(pos2(left, below), subtitle, palette.secondary);
+            .galley(at(below, &subtitle), subtitle, palette.secondary);
     }
     theme::focus_ring(ui, &response);
     CardResponse {
@@ -3929,6 +3970,11 @@ pub fn sanitize_error_message<'a>(message: &'a str, locale: Locale) -> std::borr
 }
 
 pub fn error_row(ui: &mut Ui, app: &mut App, message: &str, retry: Option<Page>) {
+    error_row_retrying(ui, app, message, retry.map(Action::Reload));
+}
+
+/// An error row whose Retry button does `retry`.
+pub fn error_row_retrying(ui: &mut Ui, app: &mut App, message: &str, retry: Option<Action>) {
     let palette = app.palette;
     let sanitized = sanitize_error_message(message, app.locale);
     ui.horizontal(|ui| {
@@ -3940,7 +3986,7 @@ pub fn error_row(ui: &mut Ui, app: &mut App, message: &str, retry: Option<Page>)
             theme::regular(13.0),
             palette.secondary,
         );
-        if let Some(page) = retry
+        if let Some(action) = retry
             && theme::soft_button(
                 ui,
                 &palette,
@@ -3950,7 +3996,7 @@ pub fn error_row(ui: &mut Ui, app: &mut App, message: &str, retry: Option<Page>)
             )
             .clicked()
         {
-            app.actions.push(Action::Reload(page));
+            app.actions.push(action);
         }
     });
 }
@@ -4525,6 +4571,15 @@ pub fn choice_box<R>(
         );
         theme::paint_icon(ui, Icon::ChevronDown, chevron, 18.0, palette.secondary);
     }
+    // Named for a screen reader as a combo box is: the setting and its
+    // value; and ringed when the keyboard is on it.
+    response.widget_info(|| {
+        let mut info =
+            egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, ui.is_enabled(), title);
+        info.current_text_value = Some(selected.to_string());
+        info
+    });
+    theme::focus_ring(ui, &response);
     egui::Popup::menu(&response)
         .phone_sheet(palette)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClick)

@@ -718,6 +718,37 @@ pub(crate) fn podcast_episodes(
         .collect()
 }
 
+/// The Podcasts view with no episodes to show: a word and a way to
+/// Search, where shows are found.
+fn podcasts_empty(app: &mut App, ui: &mut egui::Ui) {
+    let palette = app.palette;
+    let locale = app.locale;
+    widgets::empty_state(
+        ui,
+        &palette,
+        Icon::Mic,
+        &gettext(locale, "No podcasts yet"),
+        &gettext(
+            locale,
+            "Follow a podcast and its new episodes show up here.",
+        ),
+    );
+    ui.add_space(16.0);
+    ui.vertical_centered(|ui| {
+        let find = egui::Button::new(
+            egui::RichText::new(gettext(locale, "Find podcasts"))
+                .font(theme::bold(15.0))
+                .color(egui::Color32::BLACK),
+        )
+        .fill(egui::Color32::WHITE)
+        .corner_radius(24.0)
+        .min_size(egui::vec2(0.0, 44.0));
+        if ui.add(find).clicked() {
+            app.actions.push(Action::FocusSearch);
+        }
+    });
+}
+
 fn podcasts(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
     let episodes = podcast_episodes(
@@ -726,6 +757,11 @@ fn podcasts(app: &mut App, ui: &mut egui::Ui) {
         jiff::Zoned::now().date(),
     );
     if episodes.is_empty() {
+        // Under All the shelf just stays away; the Podcasts view alone
+        // says why it is empty and where to find some.
+        if app.home_shelves == HomeShelves::Podcasts && app.home.podcasts_answered {
+            podcasts_empty(app, ui);
+        }
         return;
     }
     widgets::shelf(
