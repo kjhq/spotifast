@@ -183,9 +183,18 @@ class Crawl:
         status = shot.getpixel((w // 3, max(4, int(h * 0.02))))
         off = max(abs(a - b) for a, b in zip(commonest, status))
         if off > 6:
+            # Keep what the compositor held: a stuck splash fade or a
+            # see-through surface show here.
+            dump = self.out / f"{name}-colour-layers.txt"
+            dump.write_text(
+                self.adb("shell", "dumpsys", "SurfaceFlinger")
+                + "\n\n"
+                + self.adb("shell", "dumpsys", "window", "windows")
+            )
             self.flags.append(
                 f"**{name}**: the page's commonest colour is {commonest} but the status bar is "
-                f"{status}; egui's colours are not reaching the screen as drawn."
+                f"{status}; egui's colours are not reaching the screen as drawn "
+                f"(layers: `{dump.name}`)."
             )
         else:
             self.notes.append(f"{name}: page colour {commonest} matches the status bar.")
