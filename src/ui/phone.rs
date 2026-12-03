@@ -736,6 +736,7 @@ fn now_playing(app: &mut App, ui: &mut egui::Ui, now: &NowPlaying) {
                 .id_salt("phone-player")
                 .auto_shrink([false, false])
                 .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                .scroll_source(super::touch::vertical_source(ui.ctx()))
                 .show(ui, |ui| {
                     Frame::new()
                         .inner_margin(Margin {
@@ -2374,6 +2375,38 @@ mod tests {
         );
     }
 
+    /// The full-screen player scrolls under a finger down to its lyrics
+    /// and credits, from the cover and from below it.
+    #[cfg(feature = "demo")]
+    #[test]
+    fn the_player_scrolls_under_a_finger() {
+        let (mut app, ctx, root) = demo_phone("phone-player-swipe");
+        app.set_phone_player(true);
+        // The words make the player longer than the screen.
+        app.lyrics = Loadable::Loaded(Some(crate::demo::sample_lyrics()));
+        for _ in 0..3 {
+            frame(&mut app, &ctx, Vec::new());
+        }
+        for (x, y) in [(206.0, 300.0), (206.0, 700.0), (40.0, 500.0)] {
+            let before = text_positions(&frame(&mut app, &ctx, Vec::new()));
+            swipe(&mut app, &ctx, egui::pos2(x, y), 200.0);
+            let after = text_positions(&frame(&mut app, &ctx, Vec::new()));
+            let moved = before
+                .iter()
+                .filter(|(words, at)| {
+                    after
+                        .get(*words)
+                        .is_some_and(|now| (now.y - at.y).abs() > 20.0)
+                })
+                .count();
+            assert!(moved > 0, "a swipe from ({x}, {y}) did not move the player");
+            assert!(app.phone_player_open, "a swipe up closed the player");
+            swipe(&mut app, &ctx, egui::pos2(x, 300.0), -200.0);
+            app.actions.clear();
+        }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     /// The bug that shipped: a finger swiping up the phone's pages moved
     /// nothing, because rows took the drag for drag and drop. Every page
     /// with more than a screenful must move under a swipe, from wherever
@@ -2394,6 +2427,7 @@ mod tests {
             Page::Artist("art0".into()),
             Page::Show("sh0".into()),
             Page::Settings,
+            Page::Queue,
         ];
         let (mut app, ctx, root) = demo_phone("phone-swipe");
         let mut stuck = Vec::new();
