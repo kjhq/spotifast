@@ -345,9 +345,20 @@ fn tab_of(page: &Page) -> Option<Tab> {
     }
 }
 
+/// The tab lit while `app` shows its page: the page's own, or for a page
+/// opened from a tab, as a playlist from Your Library, the tab it was
+/// opened from, as Spotify keeps it lit.
+fn lit_tab(app: &App) -> Option<Tab> {
+    app.history[..=app.history_index.min(app.history.len().saturating_sub(1))]
+        .iter()
+        .rev()
+        .find_map(tab_of)
+}
+
 fn tabs(app: &mut App, ui: &mut egui::Ui, rect: Rect) {
     let palette = app.palette;
     let current = tab_of(app.page());
+    let lit = lit_tab(app);
     let tabs = [
         (Tab::Home, Icon::House, gettext(app.locale, "Home")),
         (Tab::Search, Icon::Search, gettext(app.locale, "Search")),
@@ -369,11 +380,11 @@ fn tabs(app: &mut App, ui: &mut egui::Ui, rect: Rect) {
             egui::WidgetInfo::selected(
                 egui::WidgetType::Button,
                 true,
-                current == Some(tab),
+                lit == Some(tab),
                 label.as_ref(),
             )
         });
-        let colour = if current == Some(tab) {
+        let colour = if lit == Some(tab) {
             palette.text
         } else {
             palette.secondary
@@ -3177,6 +3188,24 @@ mod tests {
         }
         SCREEN.with(|screen| screen.set(vec2(412.0, 880.0)));
         assert!(faults.is_empty(), "{}", faults.join("\n"));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// A page opened from a tab keeps that tab lit, as Spotify does: a
+    /// playlist opened from Your Library lights Your Library, and one
+    /// opened from Home lights Home.
+    #[cfg(feature = "demo")]
+    #[test]
+    fn a_page_keeps_the_tab_it_was_opened_from_lit() {
+        let (mut app, _ctx, root) = demo_phone("phone-lit-tab");
+        app.open(Page::Library);
+        app.open(Page::Playlist("pl1".into()));
+        assert!(lit_tab(&app) == Some(Tab::Library));
+        app.open(Page::Artist("art0".into()));
+        assert!(lit_tab(&app) == Some(Tab::Library));
+        app.open(Page::Home);
+        app.open(Page::Album("alb0".into()));
+        assert!(lit_tab(&app) == Some(Tab::Home));
         let _ = std::fs::remove_dir_all(root);
     }
 
