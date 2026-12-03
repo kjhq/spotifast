@@ -2154,6 +2154,78 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    /// Everything a finger can tap on the phone's pages is at least 30
+    /// points each way: a link one line of text tall is missed, or the row
+    /// around it gets the tap.
+    #[cfg(feature = "demo")]
+    #[test]
+    fn phone_tap_targets_are_finger_sized() {
+        const SMALLEST: f32 = 30.0;
+        let mut small = Vec::new();
+        for page in [
+            "home",
+            "search",
+            "library",
+            "playlist:pl1",
+            "album:alb0",
+            "artist:art0",
+            "show:sh0",
+            "liked",
+            "settings",
+            "queue",
+        ] {
+            let (mut app, ctx, root) = demo_phone("phone-tap-targets");
+            crate::demo::apply_flags(&mut app, Some(page), None);
+            let mut output = None;
+            for _ in 0..4 {
+                for action in std::mem::take(&mut app.actions) {
+                    app.apply(action, &ctx);
+                }
+                output = Some(frame(&mut app, &ctx, Vec::new()));
+            }
+            let words: Vec<(String, egui::Pos2)> = output
+                .map(|output| text_positions(&output).into_iter().collect())
+                .unwrap_or_default();
+            let named = |rect: Rect| {
+                words
+                    .iter()
+                    .filter(|(_, at)| rect.expand(2.0).contains(*at))
+                    .map(|(text, _)| text.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            };
+            ctx.viewport(|viewport| {
+                for widget in viewport
+                    .prev_pass
+                    .widgets
+                    .layers()
+                    .flat_map(|(_, rects)| rects.iter())
+                {
+                    let whole = widget.rect;
+                    // Cut by the screen or a scrolled list's edge, or a
+                    // scroll bar's strip: not what a finger aims at.
+                    let cut = widget.interact_rect != whole;
+                    let bar = whole.width().min(whole.height()) <= 12.0
+                        && whole.width().max(whole.height()) > 100.0;
+                    if widget.sense.senses_click()
+                        && widget.enabled
+                        && !cut
+                        && !bar
+                        && (whole.width() < SMALLEST || whole.height() < SMALLEST)
+                    {
+                        small.push(format!("{page}: {whole:?} {:?}", named(whole)));
+                    }
+                }
+            });
+            let _ = std::fs::remove_dir_all(root);
+        }
+        assert!(
+            small.is_empty(),
+            "tap targets too small:\n{}",
+            small.join("\n")
+        );
+    }
+
     /// No phone page is wider than the screen: one wide control hides the
     /// right edge of everything laid out after it.
     #[cfg(feature = "demo")]
@@ -2585,6 +2657,9 @@ mod tests {
         crate::demo::populate(&mut app);
         let ctx = egui::Context::default();
         app.attach(&ctx);
+        // The app's style, as its update applies before the first frame:
+        // without it labels are selectable and catch taps.
+        crate::theme::apply(&ctx, &app.palette);
         // As Android's input hook does on the first frame.
         let mut input = egui::RawInput::default();
         super::super::touch::prime(&mut input, &mut false);

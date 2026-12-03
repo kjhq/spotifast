@@ -410,16 +410,18 @@ fn key(app: &mut App, ui: &mut egui::Ui, failure: Option<Failure>) {
                     super::widgets::text_edit(
                         ui,
                         locale,
-                        egui::TextEdit::singleline(&mut typed)
-                            .id(egui::Id::new("soloist-key"))
-                            .password(true)
-                            .hint_text(
-                                egui::RichText::new(gettext(locale, "Soloist key"))
-                                    .color(palette.dim),
-                            )
-                            .font(theme::regular(14.0))
-                            .frame(egui::Frame::NONE)
-                            .desired_width(ui.available_width()),
+                        crate::ui::widgets::finger_field(
+                            egui::TextEdit::singleline(&mut typed)
+                                .id(egui::Id::new("soloist-key"))
+                                .password(true)
+                                .hint_text(
+                                    egui::RichText::new(gettext(locale, "Soloist key"))
+                                        .color(palette.dim),
+                                ),
+                        )
+                        .font(theme::regular(14.0))
+                        .frame(egui::Frame::NONE)
+                        .desired_width(ui.available_width()),
                     )
                 })
                 .inner;

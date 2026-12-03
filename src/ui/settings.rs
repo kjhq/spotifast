@@ -82,11 +82,13 @@ fn eq_preset_controls(app: &mut App, ui: &mut egui::Ui, current: Option<&str>) {
                 widgets::text_edit(
                     ui,
                     locale,
-                    egui::TextEdit::singleline(&mut name)
-                        .hint_text(gettext(locale, "Preset name"))
-                        .font(theme::regular(14.0))
-                        .frame(egui::Frame::NONE)
-                        .desired_width(160.0),
+                    crate::ui::widgets::finger_field(
+                        egui::TextEdit::singleline(&mut name)
+                            .hint_text(gettext(locale, "Preset name"))
+                            .font(theme::regular(14.0))
+                            .frame(egui::Frame::NONE)
+                            .desired_width(160.0),
+                    ),
                 )
             })
             .inner;
@@ -651,15 +653,22 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                         widgets::text_edit(
                             ui,
                             app.locale,
-                            egui::TextEdit::singleline(&mut client_id)
-                                .id(egui::Id::new("personal-web-client-id"))
-                                .hint_text(
-                                    egui::RichText::new(gettext(locale, "Client ID"))
-                                        .color(palette.dim),
-                                )
-                                .font(theme::regular(13.0))
-                                .frame(egui::Frame::NONE)
-                                .desired_width(200.0),
+                            crate::ui::widgets::finger_field(
+                                egui::TextEdit::singleline(&mut client_id)
+                                    .id(egui::Id::new("personal-web-client-id"))
+                                    .hint_text(
+                                        egui::RichText::new(gettext(locale, "Client ID"))
+                                            .color(palette.dim),
+                                    ),
+                            )
+                            .font(theme::regular(13.0))
+                            .frame(egui::Frame::NONE)
+                            // The width of the screen on a phone, under its text.
+                            .desired_width(if desktop {
+                                200.0
+                            } else {
+                                ui.available_width()
+                            }),
                         )
                     })
                     .inner;
@@ -895,10 +904,17 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                         widgets::text_edit(
                             ui,
                             locale,
-                            egui::TextEdit::singleline(&mut app.settings.device_name)
-                                .font(theme::regular(14.0))
-                                .frame(egui::Frame::NONE)
-                                .desired_width(200.0),
+                            crate::ui::widgets::finger_field(
+                                egui::TextEdit::singleline(&mut app.settings.device_name)
+                                    .font(theme::regular(14.0))
+                                    .frame(egui::Frame::NONE)
+                                    // The width of the screen on a phone, under its text.
+                                    .desired_width(if desktop {
+                                        200.0
+                                    } else {
+                                        ui.available_width()
+                                    }),
+                            ),
                         )
                     })
                     .inner;

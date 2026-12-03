@@ -4046,6 +4046,17 @@ pub fn chip_row(
 }
 
 /// A text input with the native clipboard actions and a selection-aware menu.
+/// A one-line field inside its own framed box, tall enough on a phone for
+/// a finger to land in: one line of text alone is about 17 points.
+pub fn finger_field(edit: egui::TextEdit<'_>) -> egui::TextEdit<'_> {
+    if super::phone::enabled() {
+        edit.min_size(vec2(0.0, theme::PHONE_TAP))
+            .vertical_align(Align::Center)
+    } else {
+        edit
+    }
+}
+
 pub fn text_edit(ui: &mut Ui, locale: Locale, edit: egui::TextEdit<'_>) -> egui::Response {
     let mut output = edit.show(ui);
     let response = &output.response;
@@ -4182,7 +4193,10 @@ pub fn search_field_sized(
             icon_rect.right() + if large { 7.0 } else { 10.0 },
             rect.top() + 1.0,
         ),
-        pos2(rect.right() - 30.0, rect.bottom() - 1.0),
+        pos2(
+            rect.right() - if large { 44.0 } else { 30.0 },
+            rect.bottom() - 1.0,
+        ),
     );
     let mut child = ui.new_child(
         UiBuilder::new()
@@ -4235,9 +4249,13 @@ pub fn search_field_sized(
         // The box must fit what `theme::icon_button` allocates around the
         // glyph; a smaller child makes egui clamp its centered layout to
         // the child's top edge, dropping the glyph below the midline.
-        let clear_size = 15.0;
+        // The phone's box has room for a button a finger can hit.
+        let clear_size = if large { 20.0 } else { 15.0 };
         let clear_rect = Rect::from_center_size(
-            pos2(rect.right() - 17.0, rect.center().y),
+            pos2(
+                rect.right() - if large { 24.0 } else { 17.0 },
+                rect.center().y,
+            ),
             Vec2::splat(clear_size + theme::ICON_BUTTON_PAD),
         );
         let mut clear = ui.new_child(
@@ -4419,12 +4437,14 @@ pub fn labeled_field(
                     text_edit(
                         ui,
                         locale,
-                        egui::TextEdit::singleline(value)
-                            .hint_text(egui::RichText::new(hint).color(palette.dim))
-                            .font(theme::regular(14.0))
-                            .password(password)
-                            .frame(egui::Frame::NONE)
-                            .desired_width(ui.available_width()),
+                        finger_field(
+                            egui::TextEdit::singleline(value)
+                                .hint_text(egui::RichText::new(hint).color(palette.dim))
+                                .font(theme::regular(14.0))
+                                .password(password)
+                                .frame(egui::Frame::NONE)
+                                .desired_width(ui.available_width()),
+                        ),
                     )
                 })
                 .inner

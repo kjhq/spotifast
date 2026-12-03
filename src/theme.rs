@@ -999,6 +999,9 @@ pub fn text(
 }
 
 /// Single-line text that acts like a link: underlines on hover, clickable.
+/// The least height a finger can hit on a phone, in points.
+pub const PHONE_TAP: f32 = 32.0;
+
 pub fn link(
     ui: &mut egui::Ui,
     text: impl Into<String>,
@@ -1006,6 +1009,14 @@ pub fn link(
     color: Color32,
 ) -> Response {
     let text = text.into();
+    // On a phone a link is a line of text tall, too thin for a finger: the
+    // text takes no taps itself, and a band a finger's height around it does.
+    let phone = crate::ui::phone::enabled();
+    let sense = if phone {
+        Sense::hover()
+    } else {
+        Sense::click()
+    };
     let response = if crate::bidi::is_rtl(&text) {
         let galley = crate::bidi::layout(
             ui.painter(),
@@ -1016,18 +1027,21 @@ pub fn link(
             1,
             Some(crate::bidi::ELLIPSIS),
         );
-        ui.add(
-            egui::Label::new(galley)
-                .selectable(false)
-                .sense(Sense::click()),
-        )
+        ui.add(egui::Label::new(galley).selectable(false).sense(sense))
     } else {
         ui.add(
             egui::Label::new(egui::RichText::new(text.clone()).font(font).color(color))
                 .truncate()
                 .selectable(false)
-                .sense(Sense::click()),
+                .sense(sense),
         )
+    };
+    let response = if phone {
+        let pad = ((PHONE_TAP - response.rect.height()) / 2.0).max(0.0);
+        let band = response.rect.expand2(Vec2::new(4.0, pad));
+        response.union(ui.interact(band, response.id.with("tap"), Sense::click()))
+    } else {
+        response
     };
     response
         .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Link, ui.is_enabled(), &text));

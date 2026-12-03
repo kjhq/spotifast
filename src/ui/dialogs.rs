@@ -349,12 +349,14 @@ fn text_field(
             super::widgets::text_edit(
                 ui,
                 locale,
-                egui::TextEdit::singleline(text)
-                    .id(egui::Id::new(id))
-                    .hint_text(egui::RichText::new(hint).color(palette.dim))
-                    .font(theme::regular(14.0))
-                    .frame(egui::Frame::NONE)
-                    .desired_width(f32::INFINITY),
+                crate::ui::widgets::finger_field(
+                    egui::TextEdit::singleline(text)
+                        .id(egui::Id::new(id))
+                        .hint_text(egui::RichText::new(hint).color(palette.dim))
+                        .font(theme::regular(14.0))
+                        .frame(egui::Frame::NONE)
+                        .desired_width(f32::INFINITY),
+                ),
             )
         })
         .inner;

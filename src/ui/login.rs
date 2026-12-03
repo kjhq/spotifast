@@ -438,12 +438,16 @@ fn client_id_field(app: &mut App, ui: &mut egui::Ui) {
             super::widgets::text_edit(
                 ui,
                 locale,
-                egui::TextEdit::singleline(&mut client_id)
-                    .id(egui::Id::new("login-client-id"))
-                    .hint_text(egui::RichText::new(gettext(locale, "Client ID")).color(palette.dim))
-                    .font(theme::regular(14.0))
-                    .frame(egui::Frame::NONE)
-                    .desired_width(ui.available_width()),
+                crate::ui::widgets::finger_field(
+                    egui::TextEdit::singleline(&mut client_id)
+                        .id(egui::Id::new("login-client-id"))
+                        .hint_text(
+                            egui::RichText::new(gettext(locale, "Client ID")).color(palette.dim),
+                        )
+                        .font(theme::regular(14.0))
+                        .frame(egui::Frame::NONE)
+                        .desired_width(ui.available_width()),
+                ),
             )
         })
         .inner;
