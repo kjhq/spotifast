@@ -9671,6 +9671,8 @@ impl App {
                             settled_by: Some(settled_by),
                         });
                         self.saved.insert(playlist.uri.clone(), true);
+                        // It leads the recents, as in Spotify's library.
+                        self.note_recent_context(&playlist.uri);
                         self.store_library_cache();
                         let dialog_songs = match self.dialog.take() {
                             Some(Dialog::CreatePlaylist { add_uris, .. }) => add_uris,
@@ -18996,6 +18998,23 @@ mod tests {
     /// that way when the reload, asked for before, answers without it.
     /// Once a load asked for after Spotify confirmed it answers, the change
     /// is Spotify's own and the list is saved.
+    /// A new playlist leads Your Library's "Recently played", as it leads
+    /// Spotify's Recents, rather than sinking among the never played.
+    #[test]
+    fn a_new_playlist_comes_first_among_the_recents() {
+        let mut app = listener_app();
+        app.recent_contexts = vec!["spotify:playlist:old".into()];
+        app.handle_api(ApiResponse::PlaylistCreated(Ok(Playlist {
+            id: "n".into(),
+            uri: "spotify:playlist:n".into(),
+            ..Playlist::default()
+        })));
+        assert_eq!(
+            app.recent_contexts,
+            ["spotify:playlist:n", "spotify:playlist:old"]
+        );
+    }
+
     #[test]
     fn playlists_created_or_deleted_during_a_reload_do_not_come_back() {
         let mut app = listener_app();

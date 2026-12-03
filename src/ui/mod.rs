@@ -75,7 +75,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         devices::popup(app, ctx);
         dialogs::show(app, ctx);
         widgets::drag_ghost(ctx, &app.palette, app.locale);
-        toasts(app, ctx, phone::bottom_height(app, ctx) + 16.0);
+        toasts(app, ctx, phone::bottom_height(app, ctx) + 8.0);
         return;
     }
     #[cfg(feature = "milkdrop")]
@@ -861,8 +861,22 @@ fn toasts(app: &mut App, ctx: &egui::Context, bottom_offset: f32) {
         return;
     }
     let palette = app.palette;
+    // Spotify's phone toasts run the screen's width above the mini player;
+    // a computer's sit in the corner.
+    let phone = phone::enabled();
+    let (anchor, offset, wrap) = if phone {
+        let width = ctx.content_rect().width() - 16.0;
+        (
+            Align2::CENTER_BOTTOM,
+            vec2(0.0, -bottom_offset),
+            // The frame's margins and the icon take the rest.
+            (width - 28.0 - 16.0 - 8.0).max(100.0),
+        )
+    } else {
+        (Align2::RIGHT_BOTTOM, vec2(-20.0, -bottom_offset), 280.0)
+    };
     egui::Area::new(egui::Id::new("toasts"))
-        .anchor(Align2::RIGHT_BOTTOM, vec2(-20.0, -bottom_offset))
+        .anchor(anchor, offset)
         .order(egui::Order::Tooltip)
         .interactable(false)
         .show(ctx, |ui| {
@@ -889,6 +903,9 @@ fn toasts(app: &mut App, ctx: &egui::Context, bottom_offset: f32) {
                         color: palette.shadow,
                     })
                     .show(ui, |ui| {
+                        if phone {
+                            ui.set_width(wrap + 16.0 + 8.0);
+                        }
                         ui.horizontal(|ui| {
                             let (icon, color) = match toast.kind {
                                 ToastKind::Info => (Icon::CircleCheck, palette.accent),
@@ -903,7 +920,7 @@ fn toasts(app: &mut App, ctx: &egui::Context, bottom_offset: f32) {
                                 toast.message.clone(),
                                 theme::medium(13.5),
                                 palette.text,
-                                280.0,
+                                wrap,
                             );
                             ui.add(egui::Label::new(galley));
                         });

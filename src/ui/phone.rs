@@ -3322,6 +3322,38 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    /// Spotify's phone toasts run the width of the screen, just above the
+    /// mini player, not in a corner as on a computer.
+    #[cfg(feature = "demo")]
+    #[test]
+    fn a_toast_spans_the_phone_above_the_mini_player() {
+        let (mut app, ctx, root) = demo_phone("phone-toast");
+        app.toast("Created Road tunes".to_string());
+        let whole = |app: &mut App| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(test_screen()),
+                    ..Default::default()
+                },
+                |ui| app.frame_ui(ui),
+            );
+            output.textures_delta.clear();
+            output
+        };
+        whole(&mut app);
+        let shown = text_positions(&whole(&mut app));
+        let at = *shown
+            .get("Created Road tunes")
+            .unwrap_or_else(|| panic!("no toast: {shown:?}"));
+        let mini_top = 880.0 - TABS_HEIGHT - MINI_GAP - MINI_HEIGHT;
+        assert!(at.x < 60.0, "the toast sits off to the side: {at:?}");
+        assert!(
+            at.y < mini_top && at.y > mini_top - 70.0,
+            "the toast is not just above the mini player ({mini_top}): {at:?}"
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     /// "Add to playlist" opens Spotify's screen of its own on the phone:
     /// Cancel, the playlists to tick with Liked Songs first, and Done,
     /// which alone changes anything.
