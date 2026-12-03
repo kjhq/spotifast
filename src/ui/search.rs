@@ -358,8 +358,12 @@ fn all(app: &mut App, ui: &mut egui::Ui, results: &SearchResults) {
         };
         ui.vertical(|ui| {
             ui.set_width(top_width);
-            theme::section_title(ui, &palette, &gettext(locale, "Top result"));
-            ui.add_space(4.0);
+            // A phone's results are one list, its best match first, as
+            // Spotify's are; the card is for wider windows.
+            if !super::phone::enabled() {
+                theme::section_title(ui, &palette, &gettext(locale, "Top result"));
+                ui.add_space(4.0);
+            }
             if let Some(artist) = top_artist {
                 top_result(
                     app,
@@ -519,6 +523,12 @@ fn top_result(
     page: Page,
     menu: impl FnOnce(&mut egui::Ui, &mut App),
 ) {
+    if super::phone::enabled() {
+        phone_result_row(
+            app, ui, image, title, subtitle, round, play_uri, page, true, menu,
+        );
+        return;
+    }
     let palette = app.palette;
     let mut subtitle_clicked = false;
     let (rect, response) =
@@ -644,6 +654,106 @@ fn top_result(
         .show_sheet(|ui| menu(ui, app));
 }
 
+/// A result as a row on a phone, as Spotify lists them; the best match,
+/// `top`, is the first and a little larger. A song plays at a tap;
+/// anything else opens.
+#[allow(clippy::too_many_arguments)]
+fn phone_result_row(
+    app: &mut App,
+    ui: &mut egui::Ui,
+    image: Option<&str>,
+    title: &str,
+    subtitle: TopResultSubtitle<'_>,
+    round: bool,
+    play_uri: Option<String>,
+    page: Page,
+    top: bool,
+    menu: impl FnOnce(&mut egui::Ui, &mut App),
+) {
+    let (art_size, height, title_size, subtitle_size) = if top {
+        (64.0, 80.0, 17.0, 14.0)
+    } else {
+        (56.0, 68.0, 16.0, 13.5)
+    };
+    let palette = app.palette;
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, title));
+    if ui.is_rect_visible(rect) {
+        if response.is_pointer_button_down_on() {
+            ui.painter()
+                .rect_filled(rect, CornerRadius::same(6), palette.surface_hover);
+        }
+        let art = Rect::from_min_size(
+            pos2(rect.left(), rect.center().y - art_size / 2.0),
+            Vec2::splat(art_size),
+        );
+        widgets::paint_cover(
+            ui,
+            &palette,
+            image,
+            art,
+            if round { art_size / 2.0 } else { 4.0 },
+            if round { Icon::User } else { Icon::Music },
+            Some(app.backend.art()),
+        );
+        let left = art.right() + 14.0;
+        let painter = ui.painter().with_clip_rect(rect);
+        let subtitle = match subtitle {
+            TopResultSubtitle::Text(text) => text.to_owned(),
+            TopResultSubtitle::SongArtists(artists) => format!(
+                "{}{}",
+                gettext(app.locale, "Song • "),
+                crate::api::models::join_names(artists.iter().map(|artist| artist.name.as_str()))
+            ),
+        };
+        let is_current = play_uri
+            .as_deref()
+            .is_some_and(|uri| app.now_playing().is_some_and(|now| now.uri == uri));
+        crate::bidi::paint_line(
+            &painter,
+            left,
+            rect.right(),
+            rect.center().y - 10.0,
+            title,
+            theme::semibold(title_size),
+            if is_current {
+                palette.accent
+            } else {
+                palette.text
+            },
+        );
+        crate::bidi::paint_line(
+            &painter,
+            left,
+            rect.right(),
+            rect.center().y + 12.0,
+            &subtitle,
+            theme::regular(subtitle_size),
+            palette.secondary,
+        );
+    }
+    if response.clicked() {
+        match play_uri {
+            Some(uri) if uri.starts_with("spotify:track:") => {
+                app.actions.push(Action::PlayUris {
+                    uris: vec![uri],
+                    index: 0,
+                });
+            }
+            _ if page != Page::Search => app.actions.push(Action::Open(page)),
+            _ => {}
+        }
+    }
+    egui::Popup::context_menu(&response)
+        .frame(widgets::menu_frame(&palette))
+        .phone_sheet(&palette)
+        .show_sheet(|ui| menu(ui, app));
+    if top {
+        ui.add_space(8.0);
+    }
+}
+
 fn songs(app: &mut App, ui: &mut egui::Ui, results: &SearchResults, limit: usize) {
     let palette = app.palette;
     let Some(page) = &results.tracks else {
@@ -749,6 +859,24 @@ fn shelf_artists(app: &mut App, ui: &mut egui::Ui, results: &SearchResults) {
 
 fn artists_grid(app: &mut App, ui: &mut egui::Ui, results: &SearchResults) {
     let Some(page) = &results.artists else { return };
+    if super::phone::enabled() {
+        let art = app.art_px(56.0);
+        for artist in &page.items {
+            phone_result_row(
+                app,
+                ui,
+                pick_image(&artist.images, art),
+                &artist.name,
+                TopResultSubtitle::Text(&gettext(app.locale, "Artist")),
+                true,
+                Some(artist.uri.clone()),
+                Page::Artist(artist.id.clone()),
+                false,
+                |ui, app| widgets::context_menu_items(ui, app, &artist.uri, &artist.name, None),
+            );
+        }
+        return;
+    }
     widgets::grid(ui, |ui| {
         for artist in &page.items {
             artist_card(app, ui, artist);
@@ -818,6 +946,28 @@ fn shelf_albums(app: &mut App, ui: &mut egui::Ui, results: &SearchResults) {
 
 fn albums_grid(app: &mut App, ui: &mut egui::Ui, results: &SearchResults) {
     let Some(page) = &results.albums else { return };
+    if super::phone::enabled() {
+        let art = app.art_px(56.0);
+        for album in &page.items {
+            let subtitle = gettext(app.locale, "Album • {artists}").replace(
+                "{artists}",
+                &crate::api::models::join_names(album.artists.iter().map(|a| a.name.as_str())),
+            );
+            phone_result_row(
+                app,
+                ui,
+                pick_image(&album.images, art),
+                &album.name,
+                TopResultSubtitle::Text(&subtitle),
+                false,
+                Some(album.uri.clone()),
+                Page::Album(album.id.clone()),
+                false,
+                |ui, app| widgets::context_menu_items(ui, app, &album.uri, &album.name, None),
+            );
+        }
+        return;
+    }
     widgets::grid(ui, |ui| {
         for album in &page.items {
             album_card(app, ui, album);
@@ -894,6 +1044,38 @@ fn playlists_grid(app: &mut App, ui: &mut egui::Ui, results: &SearchResults) {
     let Some(page) = &results.playlists else {
         return;
     };
+    if super::phone::enabled() {
+        let art = app.art_px(56.0);
+        for playlist in &page.items {
+            let subtitle = format!(
+                "{} • {}",
+                gettext(app.locale, "Playlist"),
+                playlist.owner_name()
+            );
+            phone_result_row(
+                app,
+                ui,
+                pick_image(&playlist.images, art),
+                &playlist.name,
+                TopResultSubtitle::Text(&subtitle),
+                false,
+                Some(playlist.uri.clone()),
+                Page::Playlist(playlist.id.clone()),
+                false,
+                |ui, app| {
+                    let owned = app.user_id().is_some_and(|id| playlist.owned_by(id));
+                    widgets::context_menu_items(
+                        ui,
+                        app,
+                        &playlist.uri,
+                        &playlist.name,
+                        owned.then_some(playlist),
+                    );
+                },
+            );
+        }
+        return;
+    }
     widgets::grid(ui, |ui| {
         for playlist in &page.items {
             playlist_card(app, ui, playlist);
@@ -944,6 +1126,25 @@ fn shelf_shows(app: &mut App, ui: &mut egui::Ui, results: &SearchResults) {
 
 fn shows_grid(app: &mut App, ui: &mut egui::Ui, results: &SearchResults) {
     let Some(page) = &results.shows else { return };
+    if super::phone::enabled() {
+        let art = app.art_px(56.0);
+        for show in &page.items {
+            let subtitle = format!("{} • {}", gettext(app.locale, "Podcast"), show.publisher);
+            phone_result_row(
+                app,
+                ui,
+                pick_image(&show.images, art),
+                &show.name,
+                TopResultSubtitle::Text(&subtitle),
+                false,
+                Some(show.uri.clone()),
+                Page::Show(show.id.clone()),
+                false,
+                |ui, app| widgets::context_menu_items(ui, app, &show.uri, &show.name, None),
+            );
+        }
+        return;
+    }
     widgets::grid(ui, |ui| {
         for show in &page.items {
             show_card(app, ui, show);
