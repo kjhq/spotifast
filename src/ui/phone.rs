@@ -2212,6 +2212,48 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    /// Back while typing in Search lets go of the box and stays on Search,
+    /// where the tiles come back, as in Spotify; the next Back leaves.
+    #[cfg(feature = "demo")]
+    #[test]
+    fn back_while_typing_a_search_stays_on_search() {
+        let (mut app, ctx, root) = demo_phone("phone-back-search");
+        app.open(Page::Search);
+        for action in std::mem::take(&mut app.actions) {
+            app.apply(action, &ctx);
+        }
+        for _ in 0..3 {
+            frame(&mut app, &ctx, Vec::new());
+        }
+        ctx.memory_mut(|memory| memory.request_focus(Id::new("global-search")));
+        frame(&mut app, &ctx, Vec::new());
+        assert!(ctx.memory(|memory| memory.has_focus(Id::new("global-search"))));
+        app.actions.clear();
+        assert!(app.back_pressed(&ctx));
+        assert!(
+            !app.actions
+                .iter()
+                .any(|action| matches!(action, Action::Back)),
+            "back left Search while typing: {:?}",
+            app.actions
+        );
+        frame(&mut app, &ctx, Vec::new());
+        assert!(
+            !ctx.memory(|memory| memory.has_focus(Id::new("global-search"))),
+            "the box kept the focus"
+        );
+        assert_eq!(app.page(), &Page::Search);
+        assert!(app.back_pressed(&ctx));
+        assert!(
+            app.actions
+                .iter()
+                .any(|action| matches!(action, Action::Back)),
+            "the second back stayed: {:?}",
+            app.actions
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     /// Every menu on the phone is a sheet across the whole screen, as
     /// Spotify's are: a menu that sets its own width opened as a narrow
     /// box in a corner. The sort sheet is titled and marks its choice.

@@ -10721,6 +10721,10 @@ impl App {
             self.phone_player_open = false;
         } else if self.lyrics_fullscreen.is_some() {
             self.actions.push(Action::SetLyricsFullscreen(false));
+        } else if let Some(focused) = ctx.memory(|memory| memory.focused()) {
+            // A search box being typed in lets go and the page stays, as
+            // Spotify's Search goes back to its tiles.
+            ctx.memory_mut(|memory| memory.surrender_focus(focused));
         } else if self.can_go_back() {
             self.actions.push(Action::Back);
         } else {
