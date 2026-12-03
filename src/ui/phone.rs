@@ -62,6 +62,9 @@ pub(crate) fn bottom_height(app: &App, ctx: &egui::Context) -> f32 {
     if app.phone_player_open || typing(ctx) {
         return 0.0;
     }
+    if matches!(app.page(), Page::Queue) {
+        return QUEUE_FOOT;
+    }
     let mini = if app.now_playing().is_some() {
         MINI_HEIGHT + MINI_GAP
     } else {
@@ -157,9 +160,102 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
         app.actions.push(Action::SetPhonePlayer(false));
     }
     super::page_panel(app, ui, true);
-    if !typing {
+    if typing {
+        return;
+    }
+    if matches!(app.page(), Page::Queue) {
+        queue_foot(app, ui.ctx(), screen, now.as_ref());
+    } else {
         bottom_bar(app, ui.ctx(), screen, now.as_ref());
     }
+}
+
+/// The height of the queue's foot.
+const QUEUE_FOOT: f32 = 72.0;
+
+/// Spotify's queue is a screen of the player's: no tabs or mini player,
+/// and shuffle and repeat, named, at its foot.
+fn queue_foot(app: &mut App, ctx: &egui::Context, screen: Rect, now: Option<&NowPlaying>) {
+    let palette = app.palette;
+    let foot = Rect::from_min_max(
+        pos2(screen.left(), screen.bottom() - QUEUE_FOOT),
+        screen.max,
+    );
+    let lead = Rect::from_min_max(
+        pos2(screen.left(), foot.top() - FADE_LEAD),
+        pos2(screen.right(), foot.top()),
+    );
+    egui::Area::new(Id::new("phone-queue-fade"))
+        .order(egui::Order::Middle)
+        .fixed_pos(lead.min)
+        .constrain(false)
+        .interactable(false)
+        .show(ctx, |ui| {
+            widgets::paint_vertical_gradient(
+                ui,
+                lead,
+                palette.window.gamma_multiply(0.0),
+                palette.window,
+            );
+        });
+    egui::Area::new(Id::new("phone-queue-foot"))
+        .order(egui::Order::Middle)
+        .fixed_pos(foot.min)
+        .constrain(false)
+        .show(ctx, |ui| {
+            ui.expand_to_include_rect(foot);
+            ui.painter().rect_filled(foot, 0.0, palette.window);
+            let Some(now) = now else {
+                return;
+            };
+            let (repeat_icon, repeat_on) = match now.repeat {
+                RepeatMode::Off => (Icon::Repeat, false),
+                RepeatMode::Context => (Icon::Repeat, true),
+                RepeatMode::Track => (Icon::Repeat1, true),
+            };
+            let buttons = [
+                (
+                    Icon::Shuffle,
+                    now.shuffle,
+                    gettext(app.locale, "Shuffle"),
+                    Action::ToggleShuffle,
+                ),
+                (
+                    repeat_icon,
+                    repeat_on,
+                    gettext(app.locale, "Repeat"),
+                    Action::CycleRepeat,
+                ),
+            ];
+            let width = 96.0;
+            for (index, (icon, on, label, action)) in buttons.into_iter().enumerate() {
+                let x = foot.left() + foot.width() * (0.3 + 0.4 * index as f32);
+                let cell = Rect::from_center_size(pos2(x, foot.center().y), vec2(width, 56.0));
+                let response =
+                    ui.interact(cell, Id::new(("phone-queue-foot", index)), Sense::click());
+                response.widget_info(|| {
+                    egui::WidgetInfo::selected(egui::WidgetType::Button, true, on, label.as_ref())
+                });
+                let colour = if on { palette.accent } else { palette.text };
+                theme::paint_icon(
+                    ui,
+                    icon,
+                    Rect::from_center_size(pos2(x, cell.top() + 17.0), vec2(26.0, 26.0)),
+                    24.0,
+                    colour,
+                );
+                ui.painter().text(
+                    pos2(x, cell.top() + 42.0),
+                    Align2::CENTER_CENTER,
+                    label.as_ref(),
+                    theme::medium(11.5),
+                    colour,
+                );
+                if response.clicked() {
+                    app.actions.push(action);
+                }
+            }
+        });
 }
 
 /// The tabs, and the mini player above them, float over the foot of the
@@ -3385,15 +3481,20 @@ mod tests {
             } else {
                 format!("{page:?}")
             };
-            // The mini player and the tabs float over the page; what lies
-            // under them is out of a finger's reach, not in its way.
+            // The mini player and the tabs, or the queue's foot, float over
+            // the page; what lies under them is out of a finger's reach, not
+            // in its way.
+            let floating: &[&str] = if page == Page::Queue {
+                &["Shuffle", "Repeat"]
+            } else {
+                &["Now playing", "Home", "Search", "Your Library", "Create"]
+            };
             let chrome: Vec<Rect> = buttons
                 .iter()
                 .filter(|(label, rect)| {
                     !player
                         && rect.top() > screen.bottom() - 200.0
-                        && ["Now playing", "Home", "Search", "Your Library", "Create"]
-                            .contains(&label.as_str())
+                        && floating.contains(&label.as_str())
                 })
                 .map(|(_, rect)| *rect)
                 .collect();
@@ -3731,6 +3832,50 @@ mod tests {
                 frame(&mut app, &ctx, Vec::new());
             }
         }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// The queue is the player's screen: no tabs or mini player, and
+    /// shuffle and repeat at its foot.
+    #[cfg(feature = "demo")]
+    #[test]
+    fn the_queue_has_shuffle_and_repeat_at_its_foot() {
+        let (mut app, ctx, root) = demo_phone("phone-queue-foot");
+        ctx.enable_accesskit();
+        app.open(Page::Queue);
+        let mut output = frame(&mut app, &ctx, Vec::new());
+        for _ in 0..3 {
+            output = frame(&mut app, &ctx, Vec::new());
+        }
+        let update = output.platform_output.accesskit_update.expect("accesskit");
+        let names: Vec<String> = update
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.label().map(str::to_string))
+            .collect();
+        for gone in ["Home", "Your Library", "Create"] {
+            assert!(
+                !names.iter().any(|name| name == gone),
+                "{gone} shows on the queue: {names:?}"
+            );
+        }
+        for wanted in ["Shuffle", "Repeat"] {
+            assert!(
+                names.iter().any(|name| name == wanted),
+                "no {wanted} on the queue: {names:?}"
+            );
+        }
+        // A tap on Shuffle toggles it.
+        app.actions.clear();
+        let at = egui::pos2(412.0 * 0.3, 880.0 - QUEUE_FOOT / 2.0);
+        tap(&mut app, &ctx, at);
+        assert!(
+            app.actions
+                .iter()
+                .any(|action| matches!(action, Action::ToggleShuffle)),
+            "Shuffle did nothing: {:?}",
+            app.actions
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 
