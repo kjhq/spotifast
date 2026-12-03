@@ -14,7 +14,7 @@ tab it:
 - swipes sideways across each band of the screen and checks the page did
   not move up or down under it (a shelf may move, the page may not);
 - taps a grid of points, checks the screen answered, presses back and
-  checks it came back to the tab;
+  checks it came back to the tab (flagged when the selected tab changed);
 - after every step, checks the app is still running and its log has no
   panic, crash or page laid out wider than the screen.
 
@@ -121,8 +121,31 @@ class Crawl:
             return False
         return not bad
 
+    def shade_open(self) -> bool:
+        focus = next(
+            (line for line in self.adb("shell", "dumpsys", "window").splitlines() if "mCurrentFocus=" in line), ""
+        )
+        return "NotificationShade" in focus
+
+    def preflight(self) -> str | None:
+        """An emulator's System UI can get stuck so that any pull-down, even
+        mid-screen inside an app, opens the notification shade. Every later
+        check would then read the shade, so stop early and say how to fix it."""
+        self.pan(0.5, 0.3, 0, 0.5, 200)
+        self.settle()
+        if not self.shade_open():
+            return None
+        self.adb("shell", "cmd", "statusbar", "collapse")
+        return (
+            "a pull-down in the middle of the app opened the notification shade, so System UI is stuck; "
+            "restart it (adb root; adb shell 'kill $(pidof com.android.systemui)') and crawl again"
+        )
+
     def relaunch(self) -> None:
         self.ad("open", PACKAGE, "--relaunch")
+        # A notification shade left open from an earlier session covers the app
+        # and makes every check read it instead of the app.
+        self.adb("shell", "cmd", "statusbar", "collapse")
         self.settle(2.5)
 
     # Comparing ---------------------------------------------------------------
@@ -209,11 +232,19 @@ class Crawl:
                     self.relaunch()
                     continue
                 left = self.changed(start, returned, CONTENT_TOP, CONTENT_BOTTOM)
+                # Back from whatever the tap opened must not change the tab:
+                # its highlight moving means back went a page too far.
+                tabs = self.changed(start, returned, TAB_Y - 0.02, TAB_Y + 0.03)
                 if PACKAGE not in self.adb("shell", "dumpsys", "window", "displays").split("mCurrentFocus")[-1][:200]:
                     self.flags.append(
                         f"**{name}**: back after a tap at ({x:.0%}, {y:.0%}) left the app."
                     )
                     self.relaunch()
+                elif tabs > 0.005:
+                    self.flags.append(
+                        f"**{name}**: back after a tap at ({x:.0%}, {y:.0%}) landed on another tab "
+                        f"({tabs:.1%} of the tab bar changed): back went past what the tap opened."
+                    )
                 elif left > 0.3:
                     self.notes.append(
                         f"{name}: back after a tap at ({x:.0%}, {y:.0%}) did not return to the tab "
@@ -325,7 +356,11 @@ def main() -> int:
     crawl = Crawl(args.agent_device, args.serial, run_out)
     crawl.adb("logcat", "-c")
     crawl.relaunch()
-    crawl.shot("launch")
+    crawl.shot("launch")  # also learns the screen size
+    stuck = crawl.preflight()
+    if stuck:
+        print(f"crawl: {stuck}", file=sys.stderr)
+        return 2
     crawl.healthy("launch")
     checks = args.checks.split(",")
     for name in args.tabs.split(","):
