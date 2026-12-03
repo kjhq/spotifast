@@ -770,6 +770,7 @@ fn now_playing(app: &mut App, ui: &mut egui::Ui, now: &NowPlaying) {
                             device_row(app, ui, now);
                             ui.add_space(20.0);
                             lyrics_card(app, ui, colour);
+                            artist_card(app, ui, now, colour);
                         });
                 });
         });
@@ -1145,6 +1146,132 @@ fn device_row(app: &mut App, ui: &mut egui::Ui, now: &NowPlaying) {
 /// the deep shade still reads white text at better than 7:1.
 const CARD_LIFT: f32 = 2.0;
 
+/// The fill of the cards under the player: its colour a step lighter.
+fn card_fill(palette: &theme::Palette, colour: Color32) -> Color32 {
+    if colour == palette.surface {
+        palette.surface_hover
+    } else {
+        // The same hue a step lighter, as blending toward white greys it.
+        let linear = egui::Rgba::from(colour) * CARD_LIFT;
+        Color32::from(egui::Rgba::from_rgb(linear.r(), linear.g(), linear.b()))
+    }
+}
+
+/// "About the artist" under the player, as in Spotify's app: the song's
+/// first artist's photo, name and followers, a Follow button, and a tap
+/// through to the artist. The artist is fetched once the card comes into
+/// view, not for every song that plays.
+fn artist_card(app: &mut App, ui: &mut egui::Ui, now: &NowPlaying, colour: Color32) {
+    if now.is_episode {
+        return;
+    }
+    let Some(id) = now.artists.first().and_then(|artist| artist.id.clone()) else {
+        return;
+    };
+    let artist = app
+        .artist_pages
+        .get(&id)
+        .and_then(|page| page.artist.get())
+        .or_else(|| app.known_artist(&id))
+        .cloned();
+    let width = ui.available_width();
+    let photo_height = (width * 0.62).round();
+    let in_view = ui.is_rect_visible(Rect::from_min_size(ui.cursor().min, vec2(width, 40.0)));
+    let Some(artist) = artist else {
+        let online = app.network_reachable && app.is_connected();
+        let needed = app
+            .artist_pages
+            .get(&id)
+            .is_none_or(|page| page.artist.needs_load());
+        if in_view && online && needed {
+            app.artist_pages.entry(id.clone()).or_default().artist = Loadable::Loading;
+            app.backend
+                .api(crate::backend::ApiRequest::Artist { id: id.clone() });
+            app.request_contains(vec![format!("spotify:artist:{id}")]);
+        }
+        return;
+    };
+    let palette = app.palette;
+    let fill = card_fill(&palette, colour);
+    ui.add_space(16.0);
+    let (photo, response) = ui.allocate_exact_size(vec2(width, photo_height), Sense::click());
+    widgets::paint_cover(
+        ui,
+        &palette,
+        crate::api::models::pick_image(&artist.images, app.art_px(width)),
+        photo,
+        12.0,
+        Icon::User,
+        Some(app.backend.art()),
+    );
+    // The heading reads white over a pale photo on its own shadow.
+    let heading = gettext(app.locale, "About the artist");
+    for (offset, colour) in [
+        (vec2(1.0, 1.0), Color32::from_black_alpha(170)),
+        (vec2(0.0, 0.0), Color32::WHITE),
+    ] {
+        ui.painter().text(
+            photo.min + vec2(16.0, 16.0) + offset,
+            Align2::LEFT_TOP,
+            &heading,
+            theme::bold(15.0),
+            colour,
+        );
+    }
+    if response.clicked() {
+        app.actions.push(Action::Open(Page::Artist(id.clone())));
+    }
+    let saved = app.is_saved(&artist.uri).unwrap_or(false);
+    // The text sits right under the photo, one card.
+    ui.add_space(-ui.spacing().item_spacing.y);
+    Frame::new()
+        .fill(fill)
+        .corner_radius(CornerRadius {
+            nw: 0,
+            ne: 0,
+            sw: 12,
+            se: 12,
+        })
+        .inner_margin(Margin::same(16))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.set_width((ui.available_width() - 110.0).max(0.0));
+                    theme::text(ui, &artist.name, theme::bold(16.0), palette.text);
+                    if let Some(followers) = &artist.followers {
+                        theme::text(
+                            ui,
+                            gettext(app.locale, "{count} followers")
+                                .replace("{count}", &crate::util::format_count(followers.total)),
+                            theme::regular(14.0),
+                            palette.secondary,
+                        );
+                    }
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let label = if saved {
+                        pgettext(app.locale, "artist", "Following")
+                    } else {
+                        pgettext(app.locale, "artist", "Follow")
+                    };
+                    if theme::pill_button(ui, &palette, &label, false).clicked() {
+                        app.actions.push(Action::ToggleSaved(artist.uri.clone()));
+                    }
+                });
+            });
+        });
+    // The photo's lower corners square off into the card below it.
+    ui.painter().rect_filled(
+        Rect::from_min_max(
+            pos2(photo.left(), photo.bottom() - 12.0),
+            pos2(photo.right(), photo.bottom()),
+        ),
+        0.0,
+        fill,
+    );
+}
+
 fn lyrics_card(app: &mut App, ui: &mut egui::Ui, colour: Color32) {
     // Spotify shows no card for a song without words, rather than a big
     // empty one saying so.
@@ -1157,13 +1284,7 @@ fn lyrics_card(app: &mut App, ui: &mut egui::Ui, colour: Color32) {
         return;
     }
     let palette = app.palette;
-    let fill = if colour == palette.surface {
-        palette.surface_hover
-    } else {
-        // The same hue a step lighter, as blending toward white greys it.
-        let linear = egui::Rgba::from(colour) * CARD_LIFT;
-        Color32::from(egui::Rgba::from_rgb(linear.r(), linear.g(), linear.b()))
-    };
+    let fill = card_fill(&palette, colour);
     Frame::new()
         .fill(fill)
         .corner_radius(CornerRadius::same(12))
@@ -2404,6 +2525,36 @@ mod tests {
             swipe(&mut app, &ctx, egui::pos2(x, 300.0), -200.0);
             app.actions.clear();
         }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// Under the player, as in Spotify's app, a card about the song's
+    /// artist, which opens the artist's page.
+    #[cfg(feature = "demo")]
+    #[test]
+    fn the_player_has_a_card_about_the_artist() {
+        let (mut app, ctx, root) = demo_phone("phone-player-artist");
+        app.set_phone_player(true);
+        app.lyrics = Loadable::Loaded(None);
+        for _ in 0..3 {
+            frame(&mut app, &ctx, Vec::new());
+        }
+        let shown = text_positions(&frame(&mut app, &ctx, Vec::new()));
+        let heading = *shown
+            .get("About the artist")
+            .unwrap_or_else(|| panic!("no artist card: {shown:?}"));
+        assert!(
+            heading.y < 880.0,
+            "the card is off the screen at {heading:?}"
+        );
+        tap(&mut app, &ctx, heading + vec2(40.0, 40.0));
+        assert!(
+            app.actions
+                .iter()
+                .any(|action| matches!(action, Action::Open(Page::Artist(_)))),
+            "a tap on the card did not open the artist: {:?}",
+            app.actions
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 
