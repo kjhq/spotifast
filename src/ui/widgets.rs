@@ -541,9 +541,13 @@ impl PhoneSheet for egui::Popup<'_> {
         // Room above for the dimmed page, which a tap closes the sheet on.
         let tallest = (super::phone::screen(self.ctx()).height() - 72.0).max(160.0);
         self.show(|ui| {
+            // egui sizes a new area 400 tall, and a scroll area keeps to
+            // what it is given; a sheet with more to show grows up to
+            // `tallest` before it scrolls, as Spotify's does.
             egui::ScrollArea::vertical()
                 .id_salt("phone-sheet-scroll")
                 .max_height(tallest)
+                .min_scrolled_height(tallest)
                 .auto_shrink([false, true])
                 .show(ui, content)
                 .inner
@@ -1366,50 +1370,49 @@ pub(crate) fn playlist_picker(
             Some((playlist.id.clone(), image.to_string()))
         })
         .collect();
-    crate::autoscroll::show(
-        ui,
-        egui::ScrollArea::vertical()
-            .id_salt("filtered-playlists")
-            .max_height(list_height)
-            .min_scrolled_height(if list_height.is_finite() {
-                list_height
-            } else {
-                0.0
-            }),
-        egui::Vec2b::new(false, true),
-        |ui| {
-            for (index, (id, name)) in matches.into_iter().enumerate() {
-                ui.push_id(id, |ui| {
-                    let chosen = highlighted == Some(index);
-                    let image = covers.get(id).map(String::as_str);
-                    let (row, clicked) = picker_row(
-                        ui,
-                        &palette,
-                        |ui, rect| {
-                            paint_cover(ui, &palette, image, rect, 4.0, Icon::Music, Some(&art))
-                        },
-                        name,
-                        chosen,
-                        checks.as_deref().map(|checks| checks.mark(id)),
-                    );
-                    if chosen && moved {
-                        row.scroll_to_me(None);
+    let rows = |ui: &mut Ui| {
+        for (index, (id, name)) in matches.into_iter().enumerate() {
+            ui.push_id(id, |ui| {
+                let chosen = highlighted == Some(index);
+                let image = covers.get(id).map(String::as_str);
+                let (row, clicked) = picker_row(
+                    ui,
+                    &palette,
+                    |ui, rect| paint_cover(ui, &palette, image, rect, 4.0, Icon::Music, Some(&art)),
+                    name,
+                    chosen,
+                    checks.as_deref().map(|checks| checks.mark(id)),
+                );
+                if chosen && moved {
+                    row.scroll_to_me(None);
+                }
+                if clicked {
+                    if let Some(checks) = checks.as_deref_mut() {
+                        checks.toggle(id);
+                    } else {
+                        app.actions.push(Action::AddToPlaylist {
+                            playlist_id: id.clone(),
+                            playlist_name: name.clone(),
+                            items: items.to_vec(),
+                        });
                     }
-                    if clicked {
-                        if let Some(checks) = checks.as_deref_mut() {
-                            checks.toggle(id);
-                        } else {
-                            app.actions.push(Action::AddToPlaylist {
-                                playlist_id: id.clone(),
-                                playlist_name: name.clone(),
-                                items: items.to_vec(),
-                            });
-                        }
-                    }
-                });
-            }
-        },
-    );
+                }
+            });
+        }
+    };
+    if list_height.is_finite() {
+        crate::autoscroll::show(
+            ui,
+            egui::ScrollArea::vertical()
+                .id_salt("filtered-playlists")
+                .max_height(list_height)
+                .min_scrolled_height(list_height),
+            egui::Vec2b::new(false, true),
+            rows,
+        );
+    } else {
+        rows(ui);
+    }
     field
 }
 

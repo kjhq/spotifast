@@ -2813,6 +2813,11 @@ mod tests {
             .get("Open in Spotify")
             .copied()
             .unwrap_or(egui::pos2(0.0, 2000.0));
+        eprintln!(
+            "before: play next {:?} open in {:?}",
+            before.get("Play next"),
+            open_in
+        );
         swipe(&mut app, &ctx, egui::pos2(206.0, 700.0), 300.0);
         for _ in 0..30 {
             frame(&mut app, &ctx, Vec::new());
@@ -3838,6 +3843,46 @@ mod tests {
                 frame(&mut app, &ctx, Vec::new());
             }
         }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// A song's menu sheet grows to show its items, up to near the top of
+    /// the screen, as Spotify's does, rather than stopping halfway and
+    /// scrolling inside.
+    #[cfg(feature = "demo")]
+    #[test]
+    fn a_song_menu_sheet_grows_to_fit() {
+        let (mut app, ctx, root) = demo_phone("phone-sheet-grows");
+        app.open(Page::Playlist("pl1".into()));
+        for _ in 0..4 {
+            frame(&mut app, &ctx, Vec::new());
+        }
+        let shown = text_positions(&frame(&mut app, &ctx, Vec::new()));
+        let song = *shown.get("Rosewood").expect("a song");
+        tap(&mut app, &ctx, egui::pos2(366.0, song.y + 10.0));
+        let mut sheet = Rect::NOTHING;
+        for _ in 0..6 {
+            frame(&mut app, &ctx, Vec::new());
+            sheet = ctx.memory(|memory| {
+                memory
+                    .areas()
+                    .visible_layer_ids()
+                    .into_iter()
+                    .filter(|layer| layer.order == egui::Order::Foreground)
+                    .filter_map(|layer| memory.area_rect(layer.id))
+                    .max_by(|a, b| a.height().total_cmp(&b.height()))
+                    .unwrap_or(Rect::NOTHING)
+            });
+        }
+        assert!(sheet.is_positive(), "no sheet opened");
+        assert!(
+            sheet.bottom() <= 881.0,
+            "the sheet runs off the screen: {sheet:?}"
+        );
+        assert!(
+            sheet.top() < 300.0,
+            "the sheet stopped at {sheet:?}, with room above for its items"
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 
