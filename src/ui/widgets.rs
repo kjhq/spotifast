@@ -2330,7 +2330,16 @@ fn track_row_contents(
             .is_some_and(|uri| uri == row.item.uri());
     let pending = played_copy && app.play_pending(row.item.uri());
     let playing = is_current && app.believed_playing();
-    let hovered = ui.is_enabled() && (ui.rect_contains_pointer(rect) || response.has_focus());
+    // A finger has no hover: on the phone the row lights only while
+    // pressed, and plays from a tap with no play glyph shown first.
+    let hovered = if phone {
+        ui.is_enabled()
+            && response.is_pointer_button_down_on()
+            && super::touch::axis(ui.ctx()).is_none()
+    } else {
+        ui.is_enabled() && (ui.rect_contains_pointer(rect) || response.has_focus())
+    };
+    let offer_play = hovered && !phone;
     if row.picked {
         // Keep the existing translucent selection, using a neutral palette
         // color so selecting a song does not mark it as playing.
@@ -2367,7 +2376,7 @@ fn track_row_contents(
                     .layout(Layout::centered_and_justified(egui::Direction::LeftToRight)),
             );
             theme::spinner(&mut child, 16.0, palette.accent);
-        } else if hovered && !unavailable {
+        } else if offer_play && !unavailable {
             let icon = if playing {
                 Icon::PauseFilled
             } else {
@@ -2449,7 +2458,7 @@ fn track_row_contents(
                         .layout(Layout::centered_and_justified(egui::Direction::LeftToRight)),
                 );
                 theme::spinner(&mut child, 16.0, Color32::WHITE);
-            } else if hovered && !unavailable {
+            } else if offer_play && !unavailable {
                 scrim(140);
                 let icon = if playing {
                     Icon::PauseFilled

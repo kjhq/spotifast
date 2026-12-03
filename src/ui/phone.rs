@@ -58,8 +58,8 @@ pub(crate) fn force_for_test(on: bool) {
 
 /// What the tabs and the mini player take from the bottom of the screen,
 /// for the toasts to clear.
-pub(crate) fn bottom_height(app: &App) -> f32 {
-    if app.phone_player_open {
+pub(crate) fn bottom_height(app: &App, ctx: &egui::Context) -> f32 {
+    if app.phone_player_open || typing(ctx) {
         return 0.0;
     }
     let mini = if app.now_playing().is_some() {
@@ -68,6 +68,18 @@ pub(crate) fn bottom_height(app: &App) -> f32 {
         0.0
     };
     TABS_HEIGHT + mini
+}
+
+/// Whether a text field has the keyboard. The tabs and the mini player
+/// then step aside, as in Spotify's app, and leave the room above the
+/// keyboard to what is typed and found.
+fn typing(ctx: &egui::Context) -> bool {
+    ctx.data(|data| data.get_temp::<bool>(typing_id()))
+        .unwrap_or(false)
+}
+
+fn typing_id() -> Id {
+    Id::new("phone-typing")
 }
 
 /// The screen the phone layout fills, for sheets that open from its foot.
@@ -129,6 +141,9 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
     set_top_colour(ui.ctx(), app.palette.window);
     ui.ctx()
         .data_mut(|data| data.insert_temp(dimmed_id(), false));
+    let typing = ui.ctx().text_edit_focused();
+    ui.ctx()
+        .data_mut(|data| data.insert_temp(typing_id(), typing));
     let now = app.now_playing();
     if app.phone_player_open {
         if let Some(now) = &now {
@@ -142,7 +157,9 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
         app.actions.push(Action::SetPhonePlayer(false));
     }
     super::page_panel(app, ui, true);
-    bottom_bar(app, ui.ctx(), screen, now.as_ref());
+    if !typing {
+        bottom_bar(app, ui.ctx(), screen, now.as_ref());
+    }
 }
 
 /// The tabs, and the mini player above them, float over the foot of the
@@ -3779,6 +3796,33 @@ mod tests {
                 frame(&mut app, &ctx, Vec::new());
             }
         }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// While the keyboard is up the tabs and the mini player step aside,
+    /// as in Spotify's app, and come back when it goes.
+    #[cfg(feature = "demo")]
+    #[test]
+    fn the_bars_step_aside_for_the_keyboard() {
+        let (mut app, ctx, root) = demo_phone("phone-typing-bars");
+        app.open(Page::Search);
+        for action in std::mem::take(&mut app.actions) {
+            app.apply(action, &ctx);
+        }
+        for _ in 0..3 {
+            frame(&mut app, &ctx, Vec::new());
+        }
+        let bars = |app: &mut App| {
+            let shown = text_positions(&frame(app, &ctx, Vec::new()));
+            shown.contains_key("Your Library") && shown.contains_key("Playing on Kitchen speaker")
+        };
+        assert!(bars(&mut app), "no bars before typing");
+        ctx.memory_mut(|memory| memory.request_focus(Id::new("global-search")));
+        frame(&mut app, &ctx, Vec::new());
+        assert!(!bars(&mut app), "the bars stayed over the keyboard");
+        ctx.memory_mut(|memory| memory.surrender_focus(Id::new("global-search")));
+        frame(&mut app, &ctx, Vec::new());
+        assert!(bars(&mut app), "the bars did not come back");
         let _ = std::fs::remove_dir_all(root);
     }
 

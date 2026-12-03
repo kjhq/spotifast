@@ -75,7 +75,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         devices::popup(app, ctx);
         dialogs::show(app, ctx);
         widgets::drag_ghost(ctx, &app.palette, app.locale);
-        toasts(app, ctx, phone::bottom_height(app) + 16.0);
+        toasts(app, ctx, phone::bottom_height(app, ctx) + 16.0);
         return;
     }
     #[cfg(feature = "milkdrop")]
@@ -452,7 +452,7 @@ pub(crate) fn page_panel(app: &mut App, ui: &mut egui::Ui, phone: bool) {
                         // The phone's tabs and mini player float over the
                         // page's foot; its end scrolls clear of them.
                         if phone {
-                            ui.add_space(phone::bottom_height(app));
+                            ui.add_space(phone::bottom_height(app, ui.ctx()));
                         }
                     });
                 if app.dialog.is_none() && !app.show_devices {

@@ -81,6 +81,14 @@ public class MainActivity extends GameActivity {
         });
     }
 
+    /** Whether the on-screen keyboard is showing, as last laid out. */
+    private static volatile boolean imeVisible;
+
+    /** Whether the on-screen keyboard is showing. */
+    public static boolean keyboardShown() {
+        return imeVisible;
+    }
+
     /** The clipboard's text, or null when it holds none. */
     public static String pasteText() {
         MainActivity activity = current;
@@ -137,6 +145,7 @@ public class MainActivity extends GameActivity {
                             | WindowInsetsCompat.Type.displayCutout()
                             | WindowInsetsCompat.Type.ime());
             view.setPadding(bars.left, bars.top, bars.right, bars.bottom);
+            imeVisible = insets.isVisible(WindowInsetsCompat.Type.ime());
             return insets;
         });
     }

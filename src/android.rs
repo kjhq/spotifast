@@ -91,6 +91,7 @@ fn run(android: AndroidApp) -> eframe::Result<()> {
                 password: false,
                 reset: None,
                 touch_primed: false,
+                keyboard_seen: false,
                 bar_colour: None,
             }))
         }),
@@ -209,6 +210,27 @@ fn paste_text() -> Option<String> {
     })
 }
 
+/// Whether Android's on-screen keyboard is showing.
+fn keyboard_shown() -> bool {
+    use jni::{JavaVM, jni_sig, jni_str};
+    let result = JavaVM::singleton().and_then(|vm| {
+        vm.attach_current_thread(|env| -> jni::errors::Result<bool> {
+            let activity = env.load_class(jni_str!("dev.kjhq.spotifast.MainActivity"))?;
+            env.call_static_method(
+                &activity,
+                jni_str!("keyboardShown"),
+                jni_sig!(() -> bool),
+                &[],
+            )?
+            .z()
+        })
+    });
+    result.unwrap_or_else(|error| {
+        log::warn!("unable to ask whether the keyboard shows: {error}");
+        false
+    })
+}
+
 /// Offers text to other apps through Android's share sheet.
 pub(crate) fn share(text: &str) {
     use jni::{JavaVM, jni_sig, jni_str};
@@ -245,11 +267,30 @@ struct Phone {
     reset: Option<crate::android_ime::PendingReset>,
     /// Whether egui has been told this screen is a touch screen.
     touch_primed: bool,
+    /// Whether the keyboard has shown for the field being typed in, so its
+    /// hiding (Back, or its own close key) can end the typing.
+    keyboard_seen: bool,
     /// The status bar's colour as last set.
     bar_colour: Option<egui::Color32>,
 }
 
 impl Phone {
+    /// Ends typing once the keyboard that showed for a field is put away,
+    /// as Spotify does, so the tab bar and mini player come back.
+    fn follow_keyboard(&mut self, ctx: &egui::Context) {
+        if !ctx.text_edit_focused() {
+            self.keyboard_seen = false;
+            return;
+        }
+        let shown = keyboard_shown();
+        if shown {
+            self.keyboard_seen = true;
+        } else if self.keyboard_seen {
+            self.keyboard_seen = false;
+            ctx.memory_mut(|memory| memory.stop_text_input());
+        }
+    }
+
     /// Turns what the on-screen keyboard typed since the last frame into
     /// key and text events (see `android_ime`).
     fn read_keyboard(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
@@ -327,6 +368,7 @@ impl eframe::App for Phone {
 
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
         crate::ui::touch::prime(raw_input, &mut self.touch_primed);
+        self.follow_keyboard(ctx);
         self.read_keyboard(ctx, raw_input);
         let paste = ctx
             .data_mut(|data| data.remove_temp::<bool>(crate::ui::PASTE_REQUEST_ID.into()))
