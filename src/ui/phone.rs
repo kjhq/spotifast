@@ -4224,6 +4224,11 @@ mod tests {
                     ));
                 }
             }
+            // A page longer than the screen runs on under the floating
+            // mini player and tabs, and scrolls clear of them at its end;
+            // only overlaps above them count. (Windows' Settings is long
+            // enough to reach them even here.)
+            let chrome_top = screen.bottom() - bottom_height(&app, &ctx);
             for (index, (text, rect, clip)) in shown.iter().enumerate() {
                 let visible = rect.intersect(*clip);
                 for (other, other_rect, other_clip) in &shown[index + 1..] {
@@ -4234,6 +4239,7 @@ mod tests {
                     let other_visible = other_rect.intersect(*other_clip);
                     let overlap = visible.intersect(other_visible);
                     if overlap.is_positive()
+                        && overlap.top() < chrome_top
                         && overlap.width() > 2.0
                         && overlap.height() > visible.height().min(other_visible.height()) * 0.4
                     {
