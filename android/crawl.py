@@ -51,10 +51,41 @@ from PIL import Image, ImageChops, ImageDraw
 PACKAGE = "dev.kjhq.spotifast"
 # What a demo build logs when it opens on the sample data (src/android.rs).
 DEMO_LOG_LINE = "opened on the sample data"
+# agent-device commands that send input to the device or capture it.
+GUARDED = {"press", "click", "fill", "type", "longpress", "swipe", "scroll", "back", "screenshot", "snapshot"}
 
 
 # PlaybackState's numbers, which older Android images print alone.
 STATE_NAMES = {"0": "NONE", "1": "STOPPED", "2": "PAUSED", "3": "PLAYING", "6": "BUFFERING"}
+
+
+def log_pid(line: str) -> str:
+    """The process ID of a `logcat -v threadtime` line:
+    `MM-DD hh:mm:ss.mmm  PID  TID L TAG: message`."""
+    fields = line.split(maxsplit=3)
+    return fields[2] if len(fields) > 3 else ""
+
+
+def media_sessions(dump: str) -> dict[str, tuple[str, str]]:
+    """Each app's media session from `dumpsys media_session`: its state and
+    song. A session's details end where the next `package=` line begins, so
+    one app's state is never read as another's."""
+    sessions: dict[str, tuple[str, str]] = {}
+    package = None
+    for line in dump.splitlines():
+        if line.strip().startswith("package="):
+            package = line.strip().removeprefix("package=")
+            sessions.setdefault(package, ("", ""))
+            continue
+        if package is None:
+            continue
+        state, song = sessions[package]
+        if not state and "state=PlaybackState {state=" in line:
+            state = playback_state(line.split("state=PlaybackState {state=", 1)[1])
+        if not song and "description=" in line:
+            song = line.split("description=", 1)[1].split(",", 1)[0]
+        sessions[package] = (state, song)
+    return sessions
 
 
 def playback_state(text: str) -> str:
@@ -88,7 +119,19 @@ class Crawl:
 
     # Device ---------------------------------------------------------------
 
+    def guard(self) -> None:
+        """Before an input or a capture: a new process of the app must prove
+        demo data first, so nothing is sent to or saved from a signed-in
+        session that replaced the demo one."""
+        if self.live or not self.app_pid:
+            return
+        pid = self.adb("shell", "pidof", PACKAGE).strip()
+        if pid and pid != self.app_pid:
+            self.ensure_demo()
+
     def ad(self, *args: str, check: bool = True) -> str:
+        if args and args[0] in GUARDED:
+            self.guard()
         # Bound to the serial adb reads, so taps, shots, logs and keyboard
         # all address one device.
         run = subprocess.run(
@@ -152,9 +195,15 @@ class Crawl:
         if not demo_marked(self.serial):
             raise SystemExit(f"crawl: the demo marker is gone from {self.serial}; stopping before a live session")
         for _ in range(10):
+            # Only this process's own line counts: one from an earlier
+            # process, or another app, approves nothing. Earlier lines stay
+            # pending for the crash report.
+            pid = self.adb("shell", "pidof", PACKAGE).strip()
             self.read_log()
-            if any(DEMO_LOG_LINE in line for line in self.log_pending):
-                self.app_pid = self.adb("shell", "pidof", PACKAGE).strip()
+            said = any(DEMO_LOG_LINE in line and log_pid(line) == pid for line in self.log_pending)
+            # The same process still runs after the log was read.
+            if pid and said and self.adb("shell", "pidof", PACKAGE).strip() == pid:
+                self.app_pid = pid
                 return
             time.sleep(0.5)
         raise SystemExit(
@@ -222,17 +271,7 @@ class Crawl:
 
     def session(self) -> tuple[str, str]:
         """The app's media session as Android holds it: state and song."""
-        dump = self.adb("shell", "dumpsys", "media_session").splitlines()
-        state = song = ""
-        for index, line in enumerate(dump):
-            if line.strip() == f"package={PACKAGE}":
-                for detail in dump[index : index + 14]:
-                    if "state=PlaybackState {state=" in detail:
-                        state = playback_state(detail.split("state=PlaybackState {state=", 1)[1])
-                    if "description=" in detail:
-                        song = detail.split("description=", 1)[1].split(",", 1)[0]
-                break
-        return state, song
+        return media_sessions(self.adb("shell", "dumpsys", "media_session")).get(PACKAGE, ("", ""))
 
     def shade_button(self, identifier: str) -> bool:
         """Presses a button in the open notification shade by its id."""
@@ -248,12 +287,26 @@ class Crawl:
         self.ad("press", str(rect["x"] + rect["width"] // 2), str(rect["y"] + rect["height"] // 2), check=False)
         return True
 
+    def other_players(self) -> list[str]:
+        """Other apps whose media session is playing or paused: the shade
+        could show their controls first, and the check must not press them."""
+        sessions = media_sessions(self.adb("shell", "dumpsys", "media_session"))
+        return [
+            package
+            for package, (state, _) in sessions.items()
+            if package != PACKAGE and state in ("PLAYING", "PAUSED", "BUFFERING")
+        ]
+
     def check_background(self) -> None:
         """The notification's buttons work while the app is hidden."""
         name = "Hidden app"
         state, song = self.session()
         if state != "PLAYING":
             self.notes.append(f"{name}: skipped, nothing playing (session {state or 'missing'}).")
+            return
+        others = self.other_players()
+        if others:
+            self.notes.append(f"{name}: skipped, other players have controls in the shade: {', '.join(others)}.")
             return
         self.ad("home")
         self.settle(2)
@@ -445,8 +498,11 @@ class Crawl:
         run and those two are put back as they were."""
         airplane = self.adb("shell", "settings", "get", "global", "airplane_mode_on").strip()
         zen = self.adb("shell", "settings", "get", "global", "zen_mode").strip()
-        self.adb("shell", "cmd", "statusbar", "send-disable-flag", "statusbar-expansion", "recents", "home")
+        out = ""
         try:
+            # Inside the try: a host timeout after the device took the
+            # command still puts the shade, Home and Recents back.
+            self.adb("shell", "cmd", "statusbar", "send-disable-flag", "statusbar-expansion", "recents", "home")
             out = self.adb(
                 "shell", "monkey", "-p", PACKAGE,
                 "--pct-syskeys", "0", "--pct-appswitch", "0", "--pct-anyevent", "0",
@@ -457,8 +513,7 @@ class Crawl:
                 timeout=120 + events * 0.06 * 4,
             )
         finally:
-            self.adb("shell", "cmd", "statusbar", "send-disable-flag", "none")
-            self.adb("shell", "cmd", "statusbar", "collapse")
+            self.restore_system_bars()
             if airplane == "0":
                 self.adb("shell", "cmd", "connectivity", "airplane-mode", "disable")
             if zen == "0":
@@ -470,6 +525,21 @@ class Crawl:
         self.shot(f"after-monkey-{seed}")
         if not self.healthy(f"monkey seed {seed}"):
             self.relaunch()
+
+    def restore_system_bars(self) -> None:
+        """Turns the shade, Home and Recents back on, trying a few times; if
+        that fails, the report says how to do it by hand."""
+        for _ in range(3):
+            try:
+                self.adb("shell", "cmd", "statusbar", "send-disable-flag", "none", timeout=20)
+                self.adb("shell", "cmd", "statusbar", "collapse", timeout=20)
+                return
+            except subprocess.TimeoutExpired:
+                time.sleep(2)
+        self.flags.append(
+            f"**cleanup**: could not turn the shade, Home and Recents back on; run "
+            f"`adb -s {self.serial} shell cmd statusbar send-disable-flag none`"
+        )
 
     # Report ------------------------------------------------------------------
 

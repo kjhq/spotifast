@@ -71,18 +71,38 @@ class DemoMarkerTest(unittest.TestCase):
         self.assertFalse(crawl.demo_marked("emulator-5554"))
 
 
-class FakeDevice(crawl.Crawl):
-    """A crawl whose adb answers from a list of log lines."""
+def logged(pid, message):
+    """A `logcat -v threadtime` line from process `pid`."""
+    return f"12-03 18:00:00.000  {pid}  {pid} I spotifast: {message}"
 
-    def __init__(self, lines):
+
+DEMO = f"demo: {crawl.DEMO_LOG_LINE}"
+
+
+class FakeDevice(crawl.Crawl):
+    """A crawl whose adb answers from a list of log lines and a process ID,
+    and records the agent-device commands it would send."""
+
+    def __init__(self, lines, pid="123"):
         super().__init__("agent-device", "emulator-5554", Path("."))
         self.lines = lines
+        self.pid = pid
+        self.media = ""
+        self.sent = []
 
     def adb(self, *args, timeout=60):
         if args[:1] == ("logcat",):
             return "\n".join(self.lines)
         if args[:2] == ("shell", "pidof"):
-            return "123\n"
+            return f"{self.pid}\n"
+        if args[:3] == ("shell", "dumpsys", "media_session"):
+            return self.media
+        return ""
+
+    def ad(self, *args, check=True):
+        if args and args[0] in crawl.GUARDED:
+            self.guard()
+        self.sent.append(args)
         return ""
 
 
@@ -100,20 +120,50 @@ class DemoLaunchTest(unittest.TestCase):
     def test_a_launch_on_demo_data_goes_on(self):
         device = FakeDevice(["old line"])
         device.skip_old_log()
-        device.lines.append(f"I spotifast: demo: {crawl.DEMO_LOG_LINE}")
+        device.lines.append(logged("123", DEMO))
         device.ensure_demo()
         self.assertEqual(device.app_pid, "123")
 
     def test_a_launch_without_the_demo_line_stops_the_crawl(self):
         # The line from an earlier launch does not count for this one.
-        device = FakeDevice([f"I spotifast: demo: {crawl.DEMO_LOG_LINE}"])
+        device = FakeDevice([logged("123", DEMO)])
         device.skip_old_log()
         with self.assertRaises(SystemExit):
             device.ensure_demo()
 
+    def test_a_new_process_needs_its_own_demo_line(self):
+        # The earlier process logged the line, unread yet; a new process
+        # that never did must stop the crawl, and the earlier process's
+        # crash lines stay for the report.
+        device = FakeDevice([], pid="123")
+        device.skip_old_log()
+        device.lines += [logged("123", DEMO), logged("123", "panic in Rust")]
+        device.pid = "456"
+        with self.assertRaises(SystemExit):
+            device.ensure_demo()
+        self.assertIn(logged("123", "panic in Rust"), device.log_pending)
+
+    def test_another_apps_demo_line_approves_nothing(self):
+        device = FakeDevice([], pid="123")
+        device.skip_old_log()
+        device.lines.append(logged("999", DEMO))
+        with self.assertRaises(SystemExit):
+            device.ensure_demo()
+
+    def test_a_restarted_app_is_checked_before_the_next_input(self):
+        device = FakeDevice([], pid="123")
+        device.skip_old_log()
+        device.lines.append(logged("123", DEMO))
+        device.ensure_demo()
+        device.ad("press", "10", "10")
+        device.pid = "456"
+        with self.assertRaises(SystemExit):
+            device.ad("press", "10", "10")
+        self.assertEqual(len(device.sent), 1, "an input went to the new process")
+
     def test_a_missing_marker_stops_the_crawl(self):
         crawl.demo_marked = lambda serial: False
-        device = FakeDevice([f"I spotifast: demo: {crawl.DEMO_LOG_LINE}"])
+        device = FakeDevice([logged("123", DEMO)])
         with self.assertRaises(SystemExit):
             device.ensure_demo()
 
@@ -126,12 +176,36 @@ class DemoLaunchTest(unittest.TestCase):
     def test_the_log_is_read_not_cleared_and_each_crash_flagged_once(self):
         device = FakeDevice(["before the crawl: panic in Rust"])
         device.skip_old_log()
-        device.lines.append(f"I spotifast: demo: {crawl.DEMO_LOG_LINE}")
+        device.lines.append(logged("123", DEMO))
         device.ensure_demo()
-        device.lines.append("E spotifast: panic in Rust")
+        device.lines.append(logged("123", "panic in Rust"))
         self.assertFalse(device.healthy("first"))
         self.assertEqual(len(device.flags), 1)
         self.assertTrue(device.healthy("second"), device.flags)
+
+
+class OtherPlayersTest(unittest.TestCase):
+    def test_another_players_controls_skip_the_shade_check(self):
+        device = FakeDevice([])
+        device.media = "\n".join(
+            [
+                f"    package={crawl.PACKAGE}",
+                "      state=PlaybackState {state=PLAYING(3), position=0}",
+                "    package=com.example.podcasts",
+                "      state=PlaybackState {state=PAUSED(2), position=0}",
+                "    package=com.example.idle",
+                "      state=PlaybackState {state=STOPPED(1), position=0}",
+            ]
+        )
+        self.assertEqual(device.other_players(), ["com.example.podcasts"])
+        # Each app's state is its own: Spotifast's is not read from the next.
+        self.assertEqual(device.session()[0], "PLAYING")
+        device.media = device.media.replace("PLAYING(3)", "NONE(0)")
+        self.assertEqual(device.session()[0], "NONE")
+        device.media = device.media.replace("NONE(0)", "PLAYING(3)")
+        device.check_background()
+        self.assertEqual(device.sent, [], "it pressed something")
+        self.assertTrue(any("other players" in note for note in device.notes), device.notes)
 
 
 class PlaybackStateTest(unittest.TestCase):

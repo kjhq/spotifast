@@ -949,8 +949,9 @@ pub struct App {
     /// When the sleep timer pauses the music, if set.
     pub sleep_timer: Option<crate::model::SleepDeadline>,
     /// After the sleep timer paused the music: when to check it did stop,
-    /// as a remote device can refuse the pause.
-    pub(crate) sleep_pause_check: Option<Instant>,
+    /// as a remote device can refuse the pause, and the device it paused.
+    /// Music by then on another device is the listener's, and left alone.
+    pub(crate) sleep_pause_check: Option<(Instant, Target)>,
     /// Search was opened to type from another page, so the phone's Back
     /// returns there rather than stopping at the Search tab's tiles.
     pub(crate) search_from_elsewhere: bool,
@@ -2225,9 +2226,12 @@ impl App {
         }
         if let (Some((_, position_ms, at)), Some(track)) = (asked, asked_track) {
             self.demo_heard_intent = Some(at);
-            // A seek made before this request belongs to what played then.
-            seek = None;
-            self.pending_remote_position = None;
+            // A seek made before this request belongs to what played then;
+            // one made after it, for the new song, still applies below.
+            if seek.is_some_and(|(_, seek_at)| seek_at < at) {
+                seek = None;
+                self.pending_remote_position = None;
+            }
             // The queue follows the song, so Next at its end hands over to
             // the queue's head instead of finding it unanchored.
             if let Loadable::Loaded(queue) = &mut self.queue {
@@ -11950,7 +11954,8 @@ impl App {
     pub(crate) fn sleep_timer_left(&self) -> Option<Duration> {
         let check = self
             .sleep_pause_check
-            .map(|at| at.saturating_duration_since(Instant::now()));
+            .as_ref()
+            .map(|(at, _)| at.saturating_duration_since(Instant::now()));
         match (self.sleep_deadline_left(), check) {
             (Some(left), Some(check)) => Some(left.min(check)),
             (left, check) => left.or(check),
@@ -12010,13 +12015,16 @@ impl App {
             *before = None;
             *started = true;
         }
-        if let Some(at) = self.sleep_pause_check
-            && at <= Instant::now()
+        if self
+            .sleep_pause_check
+            .as_ref()
+            .is_some_and(|(at, _)| *at <= Instant::now())
+            && let Some((_, paused)) = self.sleep_pause_check.take()
+            && self.sleep_timer.is_none()
+            && self.believed_playing()
+            && self.target() == paused
         {
-            self.sleep_pause_check = None;
-            if self.sleep_timer.is_none() && self.believed_playing() {
-                self.toggle_play();
-            }
+            self.toggle_play();
         }
         if self
             .sleep_deadline_left()
@@ -12027,7 +12035,7 @@ impl App {
         self.sleep_timer = None;
         if self.believed_playing() {
             self.toggle_play();
-            self.sleep_pause_check = Some(Instant::now() + SLEEP_PAUSE_CHECK);
+            self.sleep_pause_check = Some((Instant::now() + SLEEP_PAUSE_CHECK, self.target()));
         }
     }
 
@@ -17256,6 +17264,28 @@ mod tests {
             "an older seek moved the new song: {:?}",
             state.progress_ms
         );
+        // A seek made after the request is for the new song, and holds.
+        let third = app.library.liked.items[3].track.clone();
+        app.apply(
+            Action::PlayUris {
+                uris: vec![third.uri.clone()],
+                index: 0,
+            },
+            &ctx,
+        );
+        app.pending_remote_position = Some((60_000, Instant::now()));
+        draw(&ctx, &mut app);
+        assert!(
+            app.remote
+                .as_ref()
+                .unwrap()
+                .state
+                .progress_ms
+                .is_some_and(|at| (60_000..65_000).contains(&at)),
+            "a seek after the request was dropped: {:?}",
+            app.remote.as_ref().unwrap().state.progress_ms
+        );
+        let other = third;
         let Loadable::Loaded(queue) = &app.queue else {
             panic!("the demo has a queue");
         };

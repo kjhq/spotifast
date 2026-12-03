@@ -1998,6 +1998,10 @@ fn lyrics_card(app: &mut App, ui: &mut egui::Ui, colour: Color32) {
             _ => false,
         };
     if wordless {
+        // No card is shown, so the next song's words wait for one to show.
+        if app.phone_lyrics_asked {
+            app.actions.push(Action::LyricsCardHidden);
+        }
         return;
     }
     let palette = app.palette;
@@ -3679,13 +3683,29 @@ mod tests {
         assert!(app.sleep_pause_check.is_some(), "no check that it paused");
         app.apply(Action::TogglePlay, &ctx);
         assert!(app.believed_playing());
-        app.sleep_pause_check = Some(std::time::Instant::now() - std::time::Duration::from_secs(1));
+        app.sleep_pause_check = Some((
+            std::time::Instant::now() - std::time::Duration::from_secs(1),
+            app.target(),
+        ));
         app.background_frame(&ctx);
         assert!(
             !app.believed_playing(),
             "the refused pause was not tried again"
         );
         assert!(app.sleep_pause_check.is_none());
+
+        // Music by then on another device than the one the timer paused is
+        // the listener's: the check leaves it playing.
+        app.apply(Action::TogglePlay, &ctx);
+        assert!(app.believed_playing());
+        app.sleep_pause_check = Some((
+            std::time::Instant::now() - std::time::Duration::from_secs(1),
+            crate::app::Target::Remote(Some("another-device".into())),
+        ));
+        app.background_frame(&ctx);
+        assert!(app.believed_playing(), "the check paused another device");
+        assert!(app.sleep_pause_check.is_none());
+        app.apply(Action::TogglePlay, &ctx);
 
         // Played again by the listener after the timer's pause: the check
         // does not pause it a second time.
@@ -3698,13 +3718,13 @@ mod tests {
         app.apply(Action::TogglePlay, &ctx);
         assert!(app.sleep_pause_check.is_none(), "the resume kept the check");
         // So does a list started on shuffle, or a skip.
-        app.sleep_pause_check = Some(std::time::Instant::now());
+        app.sleep_pause_check = Some((std::time::Instant::now(), app.target()));
         app.apply(Action::ShufflePlay("spotify:playlist:pl1".into()), &ctx);
         assert!(
             app.sleep_pause_check.is_none(),
             "a shuffle play kept the check"
         );
-        app.sleep_pause_check = Some(std::time::Instant::now());
+        app.sleep_pause_check = Some((std::time::Instant::now(), app.target()));
         app.apply(Action::Next, &ctx);
         assert!(app.sleep_pause_check.is_none(), "a skip kept the check");
         assert!(app.believed_playing());
@@ -6702,6 +6722,24 @@ mod tests {
             !seen.iter().any(|text| words.contains(text)),
             "another song's words: {seen:?}"
         );
+        // A song with no words shows no card, which also stops the next
+        // song's lookup until a card shows.
+        app.phone_lyrics_asked = true;
+        app.lyrics_uri = app.now_playing().map(|now| now.uri);
+        app.lyrics = Loadable::Loaded(None);
+        app.actions.clear();
+        let _ = drawn(&mut app, &ctx);
+        assert!(
+            app.actions
+                .iter()
+                .any(|action| matches!(action, Action::LyricsCardHidden)),
+            "a wordless song kept the next lookup armed: {:?}",
+            app.actions
+        );
+        app.lyrics_uri = Some("spotify:track:another".into());
+        app.lyrics = Loadable::Loaded(Some(crate::demo::sample_lyrics()));
+        app.phone_lyrics_asked = true;
+
         // Back under the fold, later songs are not looked up.
         app.actions.clear();
         let _ = drawn(&mut app, &ctx);
