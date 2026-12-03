@@ -2001,9 +2001,22 @@ mod tests {
     }
 
     #[cfg(feature = "demo")]
-    /// Presses and lets go at `at` on a 412 by 880 screen.
+    thread_local! {
+        /// The test screen's size; 412 by 880 points, a phone's, unless a
+        /// test wants a whole page at once.
+        static SCREEN: std::cell::Cell<egui::Vec2> =
+            const { std::cell::Cell::new(egui::Vec2::new(412.0, 880.0)) };
+    }
+
+    #[cfg(feature = "demo")]
+    fn test_screen() -> Rect {
+        Rect::from_min_size(egui::Pos2::ZERO, SCREEN.with(std::cell::Cell::get))
+    }
+
+    #[cfg(feature = "demo")]
+    /// Presses and lets go at `at` on the test screen.
     fn tap(app: &mut App, ctx: &egui::Context, at: egui::Pos2) {
-        let screen = Rect::from_min_size(egui::Pos2::ZERO, vec2(412.0, 880.0));
+        let screen = test_screen();
         let press = |pressed| egui::Event::PointerButton {
             pos: at,
             button: egui::PointerButton::Primary,
@@ -2058,7 +2071,7 @@ mod tests {
     fn frame(app: &mut App, ctx: &egui::Context, events: Vec<egui::Event>) -> egui::FullOutput {
         let mut output = ctx.run_ui(
             egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(412.0, 880.0))),
+                screen_rect: Some(test_screen()),
                 events,
                 ..Default::default()
             },
@@ -3002,6 +3015,155 @@ mod tests {
         assert!(
             now.y < open_in.y - 100.0 && now.y < 880.0,
             "a swipe did not scroll the sheet: {open_in:?} then {now:?}"
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// Every button on every demo page and the player, tapped, and every
+    /// row held: whatever opens is a phone sheet across the screen's width
+    /// or the account drawer, never a desktop popup beside what opened it.
+    /// The theme pickers' small popups stayed put as the page scrolled. The
+    /// screen is made tall enough to show each page whole, so nothing needs
+    /// scrolling to.
+    #[cfg(feature = "demo")]
+    #[test]
+    fn everything_a_tap_opens_is_a_phone_sheet() {
+        SCREEN.with(|screen| screen.set(vec2(412.0, 4000.0)));
+        let (mut app, ctx, root) = demo_phone("phone-every-popup");
+        let screen = test_screen();
+        let views = [
+            Page::Home,
+            Page::Search,
+            Page::Library,
+            Page::LikedSongs,
+            Page::Playlist("pl1".into()),
+            Page::Album("alb0".into()),
+            Page::Artist("art0".into()),
+            Page::Show("sh0".into()),
+            Page::Queue,
+            Page::Settings,
+        ]
+        .into_iter()
+        .map(|page| (page, false))
+        .chain([(Page::Home, true)]);
+        let mut faults = Vec::new();
+        let mut opened = 0;
+        let mut taps = 0;
+        for (page, player) in views {
+            let name = if player {
+                "player".to_owned()
+            } else {
+                format!("{page:?}")
+            };
+            // What took a click last pass, in reading order (the layers
+            // come in no fixed order), one per place.
+            let clickable = || {
+                let mut found = ctx.viewport(|viewport| {
+                    viewport
+                        .prev_pass
+                        .widgets
+                        .layers()
+                        .flat_map(|(_, rects)| rects.iter())
+                        .filter(|widget| widget.sense.senses_click() && widget.enabled)
+                        .filter(|widget| screen.contains_rect(widget.rect))
+                        .map(|widget| widget.rect)
+                        .collect::<Vec<_>>()
+                });
+                found.sort_by(|a, b| {
+                    (a.min.y, a.min.x)
+                        .partial_cmp(&(b.min.y, b.min.x))
+                        .expect("finite")
+                });
+                found.dedup_by(|a, b| (a.min - b.min).length() < 1.0);
+                found
+            };
+            let show = |app: &mut App| {
+                egui::Popup::close_all(&ctx);
+                ctx.memory_mut(|memory| memory.stop_text_input());
+                app.dialog = None;
+                app.show_devices = false;
+                app.actions.clear();
+                app.open(page.clone());
+                for action in std::mem::take(&mut app.actions) {
+                    app.apply(action, &ctx);
+                }
+                app.set_phone_player(player);
+                app.lyrics = Loadable::Loaded(None);
+                for _ in 0..4 {
+                    frame(app, &ctx, Vec::new());
+                }
+                clickable()
+            };
+            let buttons = show(&mut app);
+            let mut fresh = true;
+            for (index, rect) in buttons.iter().enumerate() {
+                for held in [false, true] {
+                    // Rows are what a finger holds for a menu.
+                    if held && (rect.width() < 300.0 || rect.height() < 44.0) {
+                        continue;
+                    }
+                    if !fresh {
+                        show(&mut app);
+                    }
+                    taps += 1;
+                    if held {
+                        long_press(&mut app, &ctx, rect.center());
+                    } else {
+                        tap(&mut app, &ctx, rect.center());
+                    }
+                    // Menus the app opens itself, rather than egui.
+                    for action in std::mem::take(&mut app.actions) {
+                        if matches!(action, Action::ToggleDevicesPopup) {
+                            app.apply(action, &ctx);
+                        }
+                    }
+                    frame(&mut app, &ctx, Vec::new());
+                    frame(&mut app, &ctx, Vec::new());
+                    let areas: Vec<Rect> = ctx.memory(|memory| {
+                        memory
+                            .areas()
+                            .visible_layer_ids()
+                            .into_iter()
+                            .filter(|layer| layer.order == egui::Order::Foreground)
+                            .filter_map(|layer| memory.area_rect(layer.id))
+                            .collect()
+                    });
+                    if !areas.is_empty() {
+                        opened += 1;
+                    }
+                    for area in areas {
+                        let sheet = area.width() >= screen.width() - 1.0
+                            && area.bottom() >= screen.bottom() - 1.0;
+                        let drawer = area.left() <= 0.5
+                            && area.top() <= 0.5
+                            && area.bottom() >= screen.bottom() - 1.0;
+                        if !sheet && !drawer {
+                            faults.push(format!(
+                                "{name}: {} #{index} at {rect:?} opened {area:?}",
+                                if held { "holding" } else { "tapping" }
+                            ));
+                        }
+                    }
+                    // Put away; the page is laid out afresh only if the
+                    // tap moved what was on it.
+                    egui::Popup::close_all(&ctx);
+                    ctx.memory_mut(|memory| memory.stop_text_input());
+                    app.dialog = None;
+                    app.show_devices = false;
+                    app.actions.clear();
+                    frame(&mut app, &ctx, Vec::new());
+                    frame(&mut app, &ctx, Vec::new());
+                    fresh = clickable() == buttons;
+                }
+            }
+        }
+        SCREEN.with(|screen| screen.set(vec2(412.0, 880.0)));
+        eprintln!("{taps} taps and holds, {opened} opened something");
+        assert!(opened > 10, "hardly anything opened: {opened}");
+        assert!(
+            faults.is_empty(),
+            "not phone sheets:\n{}",
+            faults.join("\n")
         );
         let _ = std::fs::remove_dir_all(root);
     }
