@@ -250,13 +250,14 @@ pub fn playing_cover(
 /// Paints `cover`'s artwork from a copy scaled on the CPU to the pixels it
 /// covers, so the GPU holds no more than the screen shows and fine detail
 /// survives. Artwork that is not fetched over the network is drawn as it is.
-fn paint_cover_url(
+/// The texture of `url`'s artwork at the size `rect` draws it, if ready,
+/// kept in the artwork loader's books so the copy is not evicted.
+fn load_cover(
     ui: &Ui,
-    cover: CoverAt<'_>,
+    url: &str,
+    rect: Rect,
     art: Option<&crate::images::ArtLoader>,
-    shift_thumbnail: bool,
-) -> bool {
-    let CoverAt { url, rect, corner } = cover;
+) -> Option<egui::load::SizedTexture> {
     if let Some(art) = art {
         art.touch(url);
     }
@@ -268,7 +269,7 @@ fn paint_cover_url(
         .show_loading_spinner(false);
     let Ok(egui::load::TexturePoll::Ready { texture }) = image.load_for_size(ui.ctx(), rect.size())
     else {
-        return false;
+        return None;
     };
     match art {
         Some(art) => {
@@ -288,6 +289,19 @@ fn paint_cover_url(
         // as soon as egui holds the texture.
         None => crate::images::forget_decoded(ui.ctx(), uri),
     }
+    Some(texture)
+}
+
+fn paint_cover_url(
+    ui: &Ui,
+    cover: CoverAt<'_>,
+    art: Option<&crate::images::ArtLoader>,
+    shift_thumbnail: bool,
+) -> bool {
+    let CoverAt { url, rect, corner } = cover;
+    let Some(texture) = load_cover(ui, url, rect, art) else {
+        return false;
+    };
     paint_cover_texture(ui, texture, rect, corner, shift_thumbnail);
     true
 }
@@ -295,21 +309,19 @@ fn paint_cover_url(
 /// Paints a cover turned by `angle` radians about its centre, as Spotify
 /// tilts the art in its browse tiles. Nothing shows until it has loaded; the
 /// caller's clip rect trims what reaches past the tile.
-pub(super) fn paint_tilted_cover(ui: &Ui, url: &str, rect: Rect, angle: f32) {
+pub(super) fn paint_tilted_cover(
+    ui: &Ui,
+    url: &str,
+    rect: Rect,
+    angle: f32,
+    art: Option<&crate::images::ArtLoader>,
+) {
     if !ui.is_rect_visible(rect) {
         return;
     }
-    let scaled = (url.starts_with("https://") || url.starts_with("http://"))
-        .then(|| crate::images::scaled_uri(url, cover_copy_pixels(ui, rect)));
-    let uri = scaled.as_deref().unwrap_or(url);
-    let image = egui::Image::new(uri)
-        .texture_options(crate::images::COVER_TEXTURE)
-        .show_loading_spinner(false);
-    let Ok(egui::load::TexturePoll::Ready { texture }) = image.load_for_size(ui.ctx(), rect.size())
-    else {
+    let Some(texture) = load_cover(ui, url, rect, art) else {
         return;
     };
-    crate::images::forget_decoded(ui.ctx(), uri);
     egui::Image::new(texture)
         .corner_radius(CornerRadius::same(4))
         .rotate(angle, Vec2::splat(0.5))

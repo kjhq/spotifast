@@ -195,7 +195,14 @@ pub(super) fn browse_all(app: &mut App, ui: &mut egui::Ui) {
                     egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &category.name)
                 });
                 if ui.is_rect_visible(rect) {
-                    paint_tile(ui, category, fill, rect, response.hovered());
+                    paint_tile(
+                        ui,
+                        category,
+                        fill,
+                        rect,
+                        response.hovered(),
+                        app.backend.art(),
+                    );
                 }
                 if response.clicked() {
                     app.actions
@@ -214,6 +221,7 @@ fn paint_tile(
     mut fill: egui::Color32,
     rect: egui::Rect,
     hovered: bool,
+    art: &crate::images::ArtLoader,
 ) {
     if hovered {
         fill = fill.gamma_multiply(0.9);
@@ -224,11 +232,11 @@ fn paint_tile(
     clip.set_clip_rect(rect.intersect(ui.clip_rect()));
     if let Some(icon) = category.icons.first() {
         let side = (rect.height() * 0.82).round();
-        let art = egui::Rect::from_center_size(
+        let tilted = egui::Rect::from_center_size(
             egui::pos2(rect.right() - side * 0.3, rect.bottom() - side * 0.28),
             vec2(side, side),
         );
-        widgets::paint_tilted_cover(&clip, &icon.url, art, 25f32.to_radians());
+        widgets::paint_tilted_cover(&clip, &icon.url, tilted, 25f32.to_radians(), Some(art));
     }
     let text_width = rect.width() * 0.62;
     let galley = clip.painter().layout(
