@@ -26,6 +26,7 @@ pub mod skin_cards;
 mod soloist;
 pub mod topbar;
 pub(crate) mod touch;
+pub use touch::hold_switching_press;
 mod update;
 pub mod widgets;
 pub mod winamp;

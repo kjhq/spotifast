@@ -174,6 +174,72 @@ pub fn finger(ctx: &Context) -> bool {
         .unwrap_or(false)
 }
 
+fn held_id() -> Id {
+    Id::new("touch-held-press")
+}
+
+/// Holds a press back one frame when it is the first input from the other
+/// pointer, a mouse after a finger or a finger after the mouse. egui hands
+/// a press to the widgets as the last frame sensed them, and rows sense
+/// drags only for the mouse; one frame of hover first lets them follow the
+/// new pointer, so a mouse drag straight after a touch still drags its row.
+/// Call from the raw input hook, before egui sees the frame.
+pub fn hold_switching_press(ctx: &Context, raw: &mut egui::RawInput) {
+    let held = ctx
+        .data_mut(|data| data.remove_temp::<Vec<egui::Event>>(held_id()))
+        .unwrap_or_default();
+    if !held.is_empty() {
+        raw.events.splice(0..0, held);
+        return;
+    }
+    let finger_now = if raw
+        .events
+        .iter()
+        .any(|event| matches!(event, egui::Event::Touch { .. }))
+    {
+        true
+    } else if raw.events.iter().any(|event| {
+        matches!(
+            event,
+            egui::Event::PointerMoved(_) | egui::Event::PointerButton { .. }
+        )
+    }) {
+        false
+    } else {
+        return;
+    };
+    if finger_now == finger(ctx) {
+        return;
+    }
+    let Some((press, at)) = raw
+        .events
+        .iter()
+        .enumerate()
+        .find_map(|(index, event)| match event {
+            egui::Event::PointerButton {
+                pos, pressed: true, ..
+            } => Some((index, *pos)),
+            _ => None,
+        })
+    else {
+        return;
+    };
+    let mut rest = raw.events.split_off(press);
+    if finger_now {
+        // The finger's own touch events stay, so this frame knows a finger.
+        let (touches, others): (Vec<_>, Vec<_>) = rest
+            .into_iter()
+            .partition(|event| matches!(event, egui::Event::Touch { .. }));
+        raw.events.extend(touches);
+        rest = others;
+    }
+    // A hover where the press will land, so this frame is the new
+    // pointer's and the rows under it sense for it.
+    raw.events.push(egui::Event::PointerMoved(at));
+    ctx.data_mut(|data| data.insert_temp(held_id(), rest));
+    ctx.request_repaint();
+}
+
 /// Where the current gesture went down, still known on the frame the
 /// finger lifts.
 fn gesture_origin(ctx: &Context) -> Option<Pos2> {
@@ -331,6 +397,69 @@ mod tests {
             pressed,
             modifiers: egui::Modifiers::NONE,
         }
+    }
+
+    /// On a desktop with a touch screen, a mouse press that comes straight
+    /// after a tap, with no hover between, still drags the row it lands on:
+    /// the press waits one frame for the rows to sense the mouse again.
+    #[test]
+    fn a_mouse_drag_straight_after_a_touch_drags_its_row() {
+        let run_frames = |hold: bool| {
+            let ctx = Context::default();
+            let row = Rect::from_min_size(Pos2::new(0.0, 100.0), Vec2::new(400.0, 56.0));
+            let mut started = false;
+            let mut frame = |events: Vec<egui::Event>| {
+                let mut raw = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 800.0))),
+                    events,
+                    ..Default::default()
+                };
+                if hold {
+                    hold_switching_press(&ctx, &mut raw);
+                }
+                ctx.run_ui(raw, |ui| {
+                    follow(ui.ctx());
+                    let sense = crate::ui::widgets::row_sense(ui);
+                    let response = ui.interact(row, Id::new("row"), sense);
+                    started |= response.drag_started_by(egui::PointerButton::Primary);
+                })
+                .textures_delta
+                .clear();
+            };
+            let at = Pos2::new(200.0, 128.0);
+            let touch = |phase| egui::Event::Touch {
+                device_id: egui::TouchDeviceId(1),
+                id: egui::TouchId(0),
+                phase,
+                pos: at,
+                force: None,
+            };
+            frame(Vec::new());
+            frame(vec![
+                touch(egui::TouchPhase::Start),
+                egui::Event::PointerMoved(at),
+                press(at, true),
+            ]);
+            frame(vec![
+                touch(egui::TouchPhase::End),
+                press(at, false),
+                egui::Event::PointerGone,
+            ]);
+            frame(Vec::new());
+            assert!(finger(&ctx), "the tap did not count as a finger");
+            // The mouse resting where the finger was: a press, no hover.
+            frame(vec![press(at, true)]);
+            for step in 1..=8 {
+                frame(vec![egui::Event::PointerMoved(
+                    at + Vec2::new(0.0, 6.0 * step as f32),
+                )]);
+            }
+            frame(vec![press(at + Vec2::new(0.0, 48.0), false)]);
+            started
+        };
+        assert!(run_frames(true), "the mouse drag did not start");
+        // Without the hold the press goes to the finger's click-only row.
+        assert!(!run_frames(false));
     }
 
     /// A finger resting on the screen keeps frames coming, so a long press

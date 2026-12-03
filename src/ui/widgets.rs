@@ -3809,7 +3809,9 @@ fn shelf_cards(ui: &mut Ui, id: &str, add_contents: impl FnOnce(&mut Ui)) {
             pos2(ui.max_rect().left(), top),
             pos2(ui.max_rect().right(), used.max.y),
         ));
-    } else if ui.input(|input| input.has_touch_screen()) {
+    } else if super::touch::finger(ui.ctx()) {
+        // A desktop's touch screen, while a finger is the pointer: the
+        // mouse keeps the plain shelf below, as on a computer without one.
         super::touch::horizontal(ui, id, area, true, cards);
     } else {
         crate::autoscroll::show(ui, area, egui::Vec2b::new(true, false), cards);
@@ -4255,7 +4257,10 @@ pub fn chip_row(
     let row = ui
         .scope(|ui| {
             ui.style_mut().always_scroll_the_only_direction = true;
-            let touch = super::phone::enabled() || ui.input(|input| input.has_touch_screen());
+            // On a desktop only while a finger is the pointer, so the mouse
+            // drags and wheels the row as on a computer without a touch
+            // screen.
+            let touch = super::phone::enabled() || super::touch::finger(ui.ctx());
             super::touch::horizontal(
                 ui,
                 id,
@@ -5028,6 +5033,154 @@ pub fn copyable_text(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// On a desktop with a touch screen, a finger's sideways swipe moves an
+    /// overflowing chip row, while the mouse's drag and wheel do exactly
+    /// what they do on a computer without a touch screen.
+    #[test]
+    fn a_desktop_touch_screen_leaves_the_mouse_alone() {
+        // Where each chip that is drawn sits; a label out of view is not.
+        fn chips(ctx: &egui::Context, events: Vec<egui::Event>) -> Vec<(String, f32)> {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(300.0, 200.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    super::super::touch::follow(ui.ctx());
+                    chip_row(ui, egui::Id::new("chips"), egui::Color32::BLACK, |ui| {
+                        for n in 0..30 {
+                            ui.add(
+                                egui::Label::new(format!("Chip {n}")).sense(egui::Sense::click()),
+                            );
+                        }
+                    });
+                },
+            );
+            output.textures_delta.clear();
+            output
+                .shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::Shape::Text(text) if text.galley.text().starts_with("Chip ") => {
+                        Some((text.galley.text().to_owned(), text.pos.x))
+                    }
+                    _ => None,
+                })
+                .collect()
+        }
+        // The row's first frame, unscrolled, is where every chip starts.
+        let start: std::collections::HashMap<String, f32> = {
+            let ctx = egui::Context::default();
+            let wide = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(4000.0, 200.0))),
+                ..Default::default()
+            };
+            let mut found = Vec::new();
+            for _ in 0..2 {
+                let mut output = ctx.run_ui(wide.clone(), |ui| {
+                    chip_row(ui, egui::Id::new("chips"), egui::Color32::BLACK, |ui| {
+                        for n in 0..30 {
+                            ui.add(
+                                egui::Label::new(format!("Chip {n}")).sense(egui::Sense::click()),
+                            );
+                        }
+                    });
+                });
+                output.textures_delta.clear();
+                found = output
+                    .shapes
+                    .iter()
+                    .filter_map(|clipped| match &clipped.shape {
+                        egui::Shape::Text(text) if text.galley.text().starts_with("Chip ") => {
+                            Some((text.galley.text().to_owned(), text.pos.x))
+                        }
+                        _ => None,
+                    })
+                    .collect();
+            }
+            found.into_iter().collect()
+        };
+        let scrolled = |drawn: Vec<(String, f32)>| {
+            let (name, x) = drawn.first().expect("no chip drawn");
+            start[name] - x
+        };
+        let touch = |phase, pos| egui::Event::Touch {
+            device_id: egui::TouchDeviceId(1),
+            id: egui::TouchId(0),
+            phase,
+            pos,
+            force: None,
+        };
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let from = pos2(250.0, 10.0);
+        let swipe = |ctx: &egui::Context, finger: bool| {
+            let mut first = vec![egui::Event::PointerMoved(from), button(from, true)];
+            if finger {
+                first.insert(0, touch(egui::TouchPhase::Start, from));
+            }
+            chips(ctx, first);
+            let mut at = from;
+            for step in 1..=8 {
+                at = from - vec2(200.0 * step as f32 / 8.0, 0.0);
+                let mut events = vec![egui::Event::PointerMoved(at)];
+                if finger {
+                    events.insert(0, touch(egui::TouchPhase::Move, at));
+                }
+                chips(ctx, events);
+            }
+            let mut last = vec![button(at, false)];
+            if finger {
+                last.insert(0, touch(egui::TouchPhase::End, at));
+                last.push(egui::Event::PointerGone);
+            }
+            scrolled(chips(ctx, last))
+        };
+        let wheel = |ctx: &egui::Context| {
+            chips(
+                ctx,
+                vec![
+                    egui::Event::PointerMoved(from),
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        phase: egui::TouchPhase::Move,
+                        delta: vec2(0.0, -60.0),
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+            scrolled(chips(ctx, Vec::new()))
+        };
+        // What the mouse does on a computer without a touch screen.
+        let plain = egui::Context::default();
+        chips(&plain, Vec::new());
+        let plain_drag = swipe(&plain, false);
+        let plain_wheel = wheel(&plain) - plain_drag;
+        // The same computer after a finger touched the screen once.
+        let touched = egui::Context::default();
+        chips(&touched, Vec::new());
+        let fingered = swipe(&touched, true);
+        assert!(
+            fingered > 50.0,
+            "a finger's swipe did not move the row: {fingered}"
+        );
+        let mouse_drag = swipe(&touched, false) - fingered;
+        let mouse_wheel = wheel(&touched) - fingered - mouse_drag;
+        assert!(
+            (mouse_drag - plain_drag).abs() < 0.5,
+            "the mouse drag changed: {mouse_drag} against {plain_drag}"
+        );
+        assert!(
+            (mouse_wheel - plain_wheel).abs() < 0.5,
+            "the wheel changed: {mouse_wheel} against {plain_wheel}"
+        );
+    }
     use crate::app::{App, AppOptions};
     use crate::model::{Action, Page};
     use crate::paths::AppDirs;
