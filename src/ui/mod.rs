@@ -528,6 +528,15 @@ fn collection_bar(
     }
 }
 
+/// Set while the phone's Search shows recent searches for the focused box,
+/// until Back or a search.
+pub(crate) const SEARCH_RECENTS_ID: &str = "phone-search-recents";
+
+/// Set when a text field's menu asks to paste on Android, where the phone's
+/// clipboard is read over JNI rather than egui's own.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub(crate) const PASTE_REQUEST_ID: &str = "android-paste-request";
+
 /// The page whose cover hero was drawn last and its name, for the phone's
 /// bar.
 pub(crate) const HERO_TITLE_ID: &str = "phone-hero-title";

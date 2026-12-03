@@ -231,6 +231,9 @@ fn quick_access(app: &mut App, ui: &mut egui::Ui) {
                 };
                 let (rect, response) =
                     ui.allocate_exact_size(vec2(tile_width, tile_height), Sense::click());
+                response.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::WidgetType::Button, true, name.as_str())
+                });
                 if ui.is_rect_visible(rect) {
                     let hovered = ui.rect_contains_pointer(rect);
                     let fill = if hovered {

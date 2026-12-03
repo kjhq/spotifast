@@ -20,6 +20,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         recent(app, ui);
         return;
     }
+    ui.data_mut(|data| data.remove::<bool>(egui::Id::new(super::SEARCH_RECENTS_ID)));
     ui.add_space(4.0);
     let labels: Vec<_> = SearchFilter::ALL
         .iter()
@@ -87,7 +88,15 @@ fn recent(app: &mut App, ui: &mut egui::Ui) {
     ui.add_space(6.0);
     // Spotify's phone app opens Search on its category tiles and keeps
     // recent searches for while the box is focused.
-    let typing = ui.memory(|memory| memory.has_focus(egui::Id::new("global-search")));
+    // The recents stay once the box is focused, as Spotify's do: a tap on
+    // one takes the focus from the box before it lands, and a scroll hides
+    // the keyboard. Back goes to the tiles.
+    let recents_id = egui::Id::new(super::SEARCH_RECENTS_ID);
+    let typing = ui.memory(|memory| memory.has_focus(egui::Id::new("global-search")))
+        || ui.data(|data| data.get_temp::<bool>(recents_id).unwrap_or(false));
+    if phone::enabled() && typing {
+        ui.data_mut(|data| data.insert_temp(recents_id, true));
+    }
     if phone::enabled() && !typing && app.search.categories.get().is_some_and(|c| !c.is_empty()) {
         browse_all(app, ui);
         return;
@@ -121,6 +130,10 @@ fn recent(app: &mut App, ui: &mut egui::Ui) {
     theme::section_title(ui, &palette, &gettext(app.locale, "Recent searches"));
     ui.add_space(6.0);
     let history = app.settings.search_history.clone();
+    if phone::enabled() {
+        recent_rows(app, ui, &history);
+        return;
+    }
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
         for query in &history {
@@ -136,6 +149,79 @@ fn recent(app: &mut App, ui: &mut egui::Ui) {
         ui.add_space(24.0);
         browse_all(app, ui);
     }
+}
+
+/// Recent searches as Spotify's phone app lists them: a row each, with a
+/// cross to forget it, and a button under them to forget them all.
+fn recent_rows(app: &mut App, ui: &mut egui::Ui, history: &[String]) {
+    let palette = app.palette;
+    let width = ui.available_width();
+    for query in history {
+        let (row, response) = ui.allocate_exact_size(vec2(width, 60.0), egui::Sense::click());
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, query));
+        let forget = Rect::from_min_size(
+            egui::pos2(row.right() - 44.0, row.top()),
+            vec2(44.0, row.height()),
+        );
+        let cross = ui.interact(
+            forget,
+            ui.id().with(("forget-search", query)),
+            egui::Sense::click(),
+        );
+        cross.widget_info(|| {
+            egui::WidgetInfo::labeled(
+                egui::WidgetType::Button,
+                true,
+                // Translators: {query} is a past search.
+                gettext(app.locale, "Remove “{query}”").replace("{query}", query),
+            )
+        });
+        if ui.is_rect_visible(row) {
+            if response.is_pointer_button_down_on() && !cross.is_pointer_button_down_on() {
+                ui.painter().rect_filled(row, 4.0, palette.surface_hover);
+            }
+            let thumb = Rect::from_min_size(
+                egui::pos2(row.left(), row.center().y - 24.0),
+                vec2(48.0, 48.0),
+            );
+            ui.painter().rect_filled(thumb, 4.0, palette.surface);
+            theme::paint_icon(ui, Icon::Search, thumb.shrink(14.0), 20.0, palette.dim);
+            crate::bidi::paint_line_elided(
+                ui.painter(),
+                thumb.right() + 12.0,
+                forget.left() - 4.0,
+                row.center().y,
+                query,
+                theme::medium(15.0),
+                palette.text,
+            );
+            theme::paint_icon(
+                ui,
+                Icon::X,
+                Rect::from_center_size(forget.center(), vec2(18.0, 18.0)),
+                18.0,
+                palette.dim,
+            );
+        }
+        if cross.clicked() {
+            app.actions.push(Action::ForgetSearch(query.clone()));
+        } else if response.clicked() {
+            app.actions.push(Action::Search(query.clone()));
+        }
+    }
+    ui.add_space(16.0);
+    ui.vertical_centered(|ui| {
+        if theme::pill_button(
+            ui,
+            &palette,
+            &gettext(app.locale, "Clear recent searches"),
+            false,
+        )
+        .clicked()
+        {
+            app.actions.push(Action::ClearSearchHistory);
+        }
+    });
 }
 
 /// Spotify's tile colours. Tiles take them in turn, so no two neighbours
@@ -437,6 +523,7 @@ fn top_result(
     let mut subtitle_clicked = false;
     let (rect, response) =
         ui.allocate_exact_size(vec2(ui.available_width(), 232.0), Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, title));
     if ui.is_rect_visible(rect) {
         let hovered = ui.rect_contains_pointer(rect);
         let fill = if hovered {

@@ -1328,6 +1328,10 @@ pub enum Action {
     },
     RefreshQueue,
     CopyLink(String),
+    /// Open the queue from the phone's player; Back returns to the player.
+    OpenPlayerQueue,
+    /// Hand a link to the phone's share sheet; elsewhere, copy it.
+    ShareLink(String),
     /// Copy plain text, such as a song title or its artists.
     CopyText(String),
     /// Copy picked songs' links, one per line, and remember the songs so a
@@ -1352,6 +1356,8 @@ pub enum Action {
     /// next query starts a new run of typing.
     EndSearchRun,
     ForgetSearch(String),
+    /// Forget every past search.
+    ClearSearchHistory,
     SetSearchFilter(SearchFilter),
     SetTopPeriod(TopPeriod),
     FocusSearch,

@@ -1,5 +1,8 @@
 package dev.kjhq.spotifast;
 
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
 import android.content.Intent;
 import android.os.Bundle;
 import android.os.Handler;
@@ -58,6 +61,55 @@ public class MainActivity extends GameActivity {
             boolean light = red * 299 + green * 587 + blue * 114 > 160_000;
             new WindowInsetsControllerCompat(current.getWindow(), current.getWindow().getDecorView())
                     .setAppearanceLightStatusBars(light);
+        });
+    }
+
+    /**
+     * Puts text on Android's clipboard. egui keeps a clipboard of its own on
+     * Android that no other app can read, so a copied link went nowhere.
+     */
+    public static void copyText(String text) {
+        MAIN.post(() -> {
+            if (current == null) {
+                return;
+            }
+            ClipboardManager clipboard =
+                    (ClipboardManager) current.getSystemService(Context.CLIPBOARD_SERVICE);
+            if (clipboard != null) {
+                clipboard.setPrimaryClip(ClipData.newPlainText("Spotifast", text));
+            }
+        });
+    }
+
+    /** The clipboard's text, or null when it holds none. */
+    public static String pasteText() {
+        MainActivity activity = current;
+        if (activity == null) {
+            return null;
+        }
+        ClipboardManager clipboard =
+                (ClipboardManager) activity.getSystemService(Context.CLIPBOARD_SERVICE);
+        if (clipboard == null || !clipboard.hasPrimaryClip()) {
+            return null;
+        }
+        ClipData clip = clipboard.getPrimaryClip();
+        if (clip == null || clip.getItemCount() == 0) {
+            return null;
+        }
+        CharSequence text = clip.getItemAt(0).coerceToText(activity);
+        return text == null ? null : text.toString();
+    }
+
+    /** Offers text to other apps through Android's share sheet. */
+    public static void share(String text) {
+        MAIN.post(() -> {
+            if (current == null) {
+                return;
+            }
+            Intent send = new Intent(Intent.ACTION_SEND)
+                    .setType("text/plain")
+                    .putExtra(Intent.EXTRA_TEXT, text);
+            current.startActivity(Intent.createChooser(send, null));
         });
     }
 

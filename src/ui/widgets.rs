@@ -1751,6 +1751,12 @@ fn item_menu_at(
         }
     }
     menu_separator(ui, &palette);
+    // Spotify's phone menus share through the system's sheet.
+    if super::phone::enabled()
+        && menu_item(ui, &palette, Some(Icon::Share), &gettext(locale, "Share"))
+    {
+        app.actions.push(Action::ShareLink(uri.clone()));
+    }
     if menu_item(
         ui,
         &palette,
@@ -1910,6 +1916,12 @@ pub fn context_menu_items(
         && menu_item(ui, &palette, Some(Icon::Radio), &label)
     {
         app.actions.push(Action::Open(Page::Radio(uri.to_string())));
+    }
+    // Spotify's phone menus share through the system's sheet.
+    if super::phone::enabled()
+        && menu_item(ui, &palette, Some(Icon::Share), &gettext(locale, "Share"))
+    {
+        app.actions.push(Action::ShareLink(uri.to_string()));
     }
     if menu_item(
         ui,
@@ -3843,7 +3855,13 @@ pub fn thin_slider(
     wheel_step: Option<f32>,
 ) -> SliderEvent {
     let (_, rect) = ui.allocate_space(vec2(width, 16.0));
-    let response = ui.interact(rect, id, Sense::click_and_drag());
+    // A finger's band on the phone, wider than the line it moves.
+    let band = if super::phone::enabled() {
+        rect.expand2(vec2(0.0, (theme::PHONE_MIN_TARGET - rect.height()) / 2.0))
+    } else {
+        rect
+    };
+    let response = ui.interact(band, id, Sense::click_and_drag());
     let dragging_value = ui.data(|data| data.get_temp::<f32>(id));
     let pointer_value = response
         .interact_pointer_pos()
@@ -4119,7 +4137,16 @@ pub fn text_edit(ui: &mut Ui, locale: Locale, edit: egui::TextEdit<'_>) -> egui:
                 // Menu clicks take focus. Restore this field before the native
                 // integration delivers the clipboard event on the next frame.
                 response.request_focus();
-                ui.ctx().send_viewport_cmd(command);
+                if cfg!(target_os = "android")
+                    && matches!(command, egui::ViewportCommand::RequestPaste)
+                {
+                    // egui's clipboard on Android is its own; the phone's is
+                    // read on the next frame instead (see android.rs).
+                    ui.ctx()
+                        .data_mut(|data| data.insert_temp(super::PASTE_REQUEST_ID.into(), true));
+                } else {
+                    ui.ctx().send_viewport_cmd(command);
+                }
                 ui.close();
             }
         }

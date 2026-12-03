@@ -906,6 +906,10 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                             locale,
                             crate::ui::widgets::finger_field(
                                 egui::TextEdit::singleline(&mut app.settings.device_name)
+                                    .hint_text(
+                                        egui::RichText::new(gettext(locale, "Device name"))
+                                            .color(palette.dim),
+                                    )
                                     .font(theme::regular(14.0))
                                     .frame(egui::Frame::NONE)
                                     // The width of the screen on a phone, under its text.

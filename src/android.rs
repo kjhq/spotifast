@@ -161,6 +161,75 @@ fn set_status_bar_colour(colour: egui::Color32) {
     }
 }
 
+/// Puts text on Android's clipboard, where other apps can paste it.
+fn copy_text(text: &str) {
+    use jni::{JavaVM, jni_sig, jni_str};
+    let result = JavaVM::singleton().and_then(|vm| {
+        vm.attach_current_thread(|env| {
+            let activity = env.load_class(jni_str!("dev.kjhq.spotifast.MainActivity"))?;
+            let text = env.new_string(text)?;
+            env.call_static_method(
+                &activity,
+                jni_str!("copyText"),
+                jni_sig!((java.lang.String) -> void),
+                &[(&text).into()],
+            )?;
+            Ok(())
+        })
+    });
+    if let Err(error) = result {
+        log::warn!("unable to copy to the clipboard: {error}");
+    }
+}
+
+/// The text on Android's clipboard, if any.
+fn paste_text() -> Option<String> {
+    use jni::{JavaVM, jni_sig, jni_str, objects::JString};
+    let result = JavaVM::singleton().and_then(|vm| {
+        vm.attach_current_thread(|env| -> jni::errors::Result<Option<String>> {
+            let activity = env.load_class(jni_str!("dev.kjhq.spotifast.MainActivity"))?;
+            let text = env
+                .call_static_method(
+                    &activity,
+                    jni_str!("pasteText"),
+                    jni_sig!(() -> java.lang.String),
+                    &[],
+                )?
+                .l()?;
+            if text.is_null() {
+                return Ok(None);
+            }
+            let text = env.cast_local::<JString>(text)?;
+            Ok(Some(text.try_to_string(env)?))
+        })
+    });
+    result.unwrap_or_else(|error| {
+        log::warn!("unable to read the clipboard: {error}");
+        None
+    })
+}
+
+/// Offers text to other apps through Android's share sheet.
+pub(crate) fn share(text: &str) {
+    use jni::{JavaVM, jni_sig, jni_str};
+    let result = JavaVM::singleton().and_then(|vm| {
+        vm.attach_current_thread(|env| {
+            let activity = env.load_class(jni_str!("dev.kjhq.spotifast.MainActivity"))?;
+            let text = env.new_string(text)?;
+            env.call_static_method(
+                &activity,
+                jni_str!("share"),
+                jni_sig!((java.lang.String) -> void),
+                &[(&text).into()],
+            )?;
+            Ok(())
+        })
+    });
+    if let Err(error) = result {
+        log::warn!("unable to share: {error}");
+    }
+}
+
 /// The eframe adapter: the App's background work, then its frame.
 struct Phone {
     app: app::App,
@@ -259,6 +328,12 @@ impl eframe::App for Phone {
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
         crate::ui::touch::prime(raw_input, &mut self.touch_primed);
         self.read_keyboard(ctx, raw_input);
+        let paste = ctx
+            .data_mut(|data| data.remove_temp::<bool>(crate::ui::PASTE_REQUEST_ID.into()))
+            .unwrap_or(false);
+        if paste && let Some(text) = paste_text() {
+            raw_input.events.push(egui::Event::Paste(text));
+        }
     }
 
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
@@ -273,6 +348,21 @@ impl eframe::App for Phone {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.app.frame_ui(ui);
+        // egui keeps copies in a clipboard of its own on Android; the
+        // phone's is where other apps look.
+        let copied: Vec<String> = ui.ctx().output(|output| {
+            output
+                .commands
+                .iter()
+                .filter_map(|command| match command {
+                    egui::OutputCommand::CopyText(text) => Some(text.clone()),
+                    _ => None,
+                })
+                .collect()
+        });
+        for text in copied {
+            copy_text(&text);
+        }
         if let Some(colour) = crate::ui::phone::status_bar_colour(ui.ctx())
             && self.bar_colour != Some(colour)
         {

@@ -616,8 +616,13 @@ pub fn popup(app: &mut App, ctx: &egui::Context) {
                                 );
                                 let status = if is_soloist {
                                     "Soloist".to_owned()
-                                } else if active {
+                                } else if active && is_local {
                                     gettext(locale, "Listening on this device").into_owned()
+                                } else if active {
+                                    // Spotify names the device that plays
+                                    // this way; "this device" would be the
+                                    // one in hand.
+                                    gettext(locale, "Current device").into_owned()
                                 } else if device.is_restricted {
                                     gettext(locale, "Restricted").into_owned()
                                 } else if is_local {

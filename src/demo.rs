@@ -3756,14 +3756,16 @@ mod tests {
         let (ctx, mut app) = accessible_app("library-grid-drop-highlight");
         app.settings.sidebar_grid = true;
         let tree = accessible_frame(&ctx, &mut app, vec![]);
+        // The library's card, at the left: Home names its own tile too.
         let liked = tree
             .nodes
             .iter()
-            .find_map(|(_, node)| {
+            .filter_map(|(_, node)| {
                 (node.role() == Role::Button && node.label() == Some("Liked Songs"))
                     .then(|| node.bounds())
                     .flatten()
             })
+            .min_by(|a, b| a.x0.total_cmp(&b.x0))
             .expect("Liked Songs card");
         let pos = egui::pos2(liked.x0 as f32 + 24.0, liked.y0 as f32 + 24.0);
         egui::DragAndDrop::set_payload(

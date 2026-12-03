@@ -90,6 +90,17 @@ fn cover_play_button(
         ui.id().with(("library-cover-play", index)),
         Sense::click(),
     );
+    let playing_label = if playing {
+        // Translators: The play button on a Library card. {name} is the playlist, album, artist, or podcast.
+        gettext(app.locale, "Pause {name}")
+    } else {
+        // Translators: The play button on a Library card. {name} is the playlist, album, artist, or podcast.
+        gettext(app.locale, "Play {name}")
+    }
+    .replace("{name}", &entry.name);
+    play.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, true, playing_label.clone())
+    });
     let play_hover = play.hovered();
     if play_hover || parent.hovered() {
         let radius = if entry.round {
@@ -1883,9 +1894,13 @@ fn contents(app: &mut App, ui: &mut egui::Ui, grid_art: Option<Rect>, phone: boo
                             palette.secondary,
                         );
                         // Hovering the art offers to play right from here.
-                        cover_took_click = cover_play_button(
-                            app, ui, entry, index, cover_rect, &response, current,
-                        );
+                        // A phone has no hover: there, as in Spotify's app,
+                        // the art opens the row like the rest of it.
+                        if !phone {
+                            cover_took_click = cover_play_button(
+                                app, ui, entry, index, cover_rect, &response, current,
+                            );
+                        }
                     }
                     if playing {
                         let icon_rect = Rect::from_center_size(

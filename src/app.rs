@@ -765,6 +765,9 @@ pub struct App {
     pub show_devices: bool,
     /// The phone's full-screen Now Playing, opened from its mini player.
     pub phone_player_open: bool,
+    /// The queue was opened from the phone's player, so Back from it
+    /// returns there, as Spotify's queue does.
+    pub queue_over_player: bool,
     /// Which of Home's shelves show: the phone's chips choose.
     pub home_shelves: HomeShelves,
     pub toasts: Vec<Toast>,
@@ -1523,6 +1526,7 @@ impl App {
             lyrics_line_shown: None,
             show_devices: false,
             phone_player_open: false,
+            queue_over_player: false,
             home_shelves: HomeShelves::All,
             toasts: Vec::new(),
             actions: Vec::new(),
@@ -10509,6 +10513,7 @@ impl App {
         self.touch_page(&page);
         // Opening a page, even the one under it, closes the phone's player.
         self.phone_player_open = false;
+        self.queue_over_player = false;
         if *self.page() == page {
             self.ensure_loaded(page.clone());
             self.retain_table_rows(&page);
@@ -10725,6 +10730,11 @@ impl App {
             // A search box being typed in lets go and the page stays, as
             // Spotify's Search goes back to its tiles.
             ctx.memory_mut(|memory| memory.surrender_focus(focused));
+        } else if ctx
+            .data_mut(|data| data.remove_temp::<bool>(egui::Id::new(crate::ui::SEARCH_RECENTS_ID)))
+            .unwrap_or(false)
+        {
+            // The recent searches give way to the tiles.
         } else if self.can_go_back() {
             self.actions.push(Action::Back);
         } else {
@@ -13205,6 +13215,11 @@ impl App {
             }
             Action::Back => {
                 if self.can_go_back() {
+                    if std::mem::take(&mut self.queue_over_player)
+                        && matches!(self.page(), Page::Queue)
+                    {
+                        self.set_phone_player(true);
+                    }
                     self.pending_link = None;
                     self.linked_song = None;
                     self.prerelease_request = None;
@@ -13882,6 +13897,17 @@ impl App {
                     self.toast(gettext(self.locale, "Link copied"));
                 }
             }
+            Action::ShareLink(uri) => {
+                if let Some(url) = util::open_spotify_url(&uri) {
+                    #[cfg(target_os = "android")]
+                    crate::android::share(&url);
+                    #[cfg(not(target_os = "android"))]
+                    {
+                        ctx.copy_text(url);
+                        self.toast(gettext(self.locale, "Link copied"));
+                    }
+                }
+            }
             Action::CopyText(text) => {
                 if !text.is_empty() {
                     ctx.copy_text(text);
@@ -13939,6 +13965,10 @@ impl App {
             Action::EndSearchRun => self.search.edit_run += 1,
             Action::ForgetSearch(query) => {
                 self.settings.search_history.retain(|entry| entry != &query);
+                self.settings_dirty = true;
+            }
+            Action::ClearSearchHistory => {
+                self.settings.search_history.clear();
                 self.settings_dirty = true;
             }
             Action::SetSearchFilter(filter) => self.search.filter = filter,
@@ -14104,6 +14134,10 @@ impl App {
                 }
             }
             Action::SetPhonePlayer(open) => self.set_phone_player(open),
+            Action::OpenPlayerQueue => {
+                self.open(Page::Queue);
+                self.queue_over_player = true;
+            }
             Action::SetHomeShelves(shelves) => self.home_shelves = shelves,
             Action::FollowLyrics => {
                 self.lyrics_following = true;

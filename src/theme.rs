@@ -533,6 +533,7 @@ fastframe_icons::icons! {
         Repeat1 => "repeat-1",
         Search => lucide "search",
         Settings => lucide "settings",
+        Share => "share-2",
         Shrink => "shrink",
         Shuffle => "shuffle",
         SkipBack => "skip-back",
@@ -625,6 +626,7 @@ pub fn icon_button(
         paint_icon(ui, icon, rect, size * scale, tint);
     }
     focus_ring(ui, &response);
+    let response = finger_band(ui, response, tooltip);
     if tooltip.is_empty() {
         response
     } else {
@@ -780,7 +782,7 @@ pub fn pill_button(ui: &mut egui::Ui, palette: &Palette, label: &str, primary: b
         ui.painter().galley(pos, galley, color);
     }
     focus_ring(ui, &response);
-    response
+    finger_band(ui, response, label)
 }
 
 /// A muted button with an icon and label, for row and header actions.
@@ -881,8 +883,9 @@ fn soft_button_inner(
     focus_ring(ui, &response);
     if let Some(dismiss) = dismiss {
         focus_ring(ui, &dismiss);
+        return (response, dismissed);
     }
-    (response, dismissed)
+    (finger_band(ui, response, label), dismissed)
 }
 
 /// Asks for the next frame `interval` from now.
@@ -1002,6 +1005,31 @@ pub fn text(
 /// The least height a finger can hit on a phone, in points.
 pub const PHONE_TAP: f32 = 32.0;
 
+/// The least a button on the phone takes taps over, each way: smaller ones
+/// take them in a band this size around what they draw.
+pub const PHONE_MIN_TARGET: f32 = 40.0;
+
+/// On the phone, widens a small button's response to a finger's band
+/// around it, named as the button is, without moving anything around it.
+pub fn finger_band(ui: &mut egui::Ui, response: Response, label: &str) -> Response {
+    let rect = response.rect;
+    if !crate::ui::phone::enabled()
+        || (rect.width() >= PHONE_MIN_TARGET && rect.height() >= PHONE_MIN_TARGET)
+    {
+        return response;
+    }
+    let band = egui::Rect::from_center_size(
+        rect.center(),
+        Vec2::new(
+            rect.width().max(PHONE_MIN_TARGET),
+            rect.height().max(PHONE_MIN_TARGET),
+        ),
+    );
+    let tap = ui.interact(band, response.id.with("finger"), Sense::click());
+    tap.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label));
+    response.union(tap)
+}
+
 pub fn link(
     ui: &mut egui::Ui,
     text: impl Into<String>,
@@ -1039,7 +1067,9 @@ pub fn link(
     let response = if phone {
         let pad = ((PHONE_TAP - response.rect.height()) / 2.0).max(0.0);
         let band = response.rect.expand2(Vec2::new(4.0, pad));
-        response.union(ui.interact(band, response.id.with("tap"), Sense::click()))
+        let tap = ui.interact(band, response.id.with("tap"), Sense::click());
+        tap.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Link, true, &text));
+        response.union(tap)
     } else {
         response
     };

@@ -879,13 +879,14 @@ fn now_playing(app: &mut App, ui: &mut egui::Ui, now: &NowPlaying) {
                         ui.add_space(18.0);
                         let side = ui.available_width();
                         let (art, _) = ui.allocate_exact_size(vec2(side, side), Sense::hover());
+                        let slide = cover_swipe(app, ui, art);
                         widgets::playing_cover(
                             ui,
                             &palette,
                             app.backend.art(),
                             "phone-player",
                             app.small_art(now, side),
-                            art,
+                            art.translate(vec2(slide, 0.0)),
                             4.0,
                         );
                         ui.add_space(16.0);
@@ -919,6 +920,58 @@ fn now_playing(app: &mut App, ui: &mut egui::Ui, now: &NowPlaying) {
 }
 
 const STICKY_BAR_HEIGHT: f32 = 64.0;
+
+/// How fast a flick of the cover changes the song however short it was,
+/// in points a second.
+const COVER_FLICK: f32 = 600.0;
+
+/// A sideways swipe on the player's cover changes the song, as in
+/// Spotify: the cover follows the finger, and let go a quarter of the way
+/// across, or flicked, it goes to the next song or the one before. Returns
+/// how far the cover has moved. An up-and-down swipe scrolls the player.
+fn cover_swipe(app: &mut App, ui: &egui::Ui, art: Rect) -> f32 {
+    let id = Id::new("phone-player-cover-slide");
+    let (origin, at, released, down, flick) = ui.input(|input| {
+        (
+            input.pointer.press_origin(),
+            input.pointer.latest_pos(),
+            input.pointer.any_released(),
+            input.pointer.primary_down(),
+            input.pointer.velocity().x,
+        )
+    });
+    let mine = origin.is_some_and(|origin| {
+        art.contains(origin)
+            && ui
+                .ctx()
+                .layer_id_at(origin)
+                .is_none_or(|layer| layer == ui.layer_id())
+    });
+    if down
+        && mine
+        && super::touch::axis(ui.ctx()) == Some(super::touch::Axis::Horizontal)
+        && let (Some(origin), Some(at)) = (origin, at)
+    {
+        let slide = (at.x - origin.x).clamp(-art.width(), art.width());
+        ui.ctx().data_mut(|data| data.insert_temp(id, slide));
+        return slide;
+    }
+    let Some(slide) = ui.ctx().data_mut(|data| data.remove_temp::<f32>(id)) else {
+        return 0.0;
+    };
+    if released {
+        let far = slide.abs() > art.width() * 0.25;
+        let flicked = flick.abs() > COVER_FLICK && flick.signum() == slide.signum();
+        if far || flicked {
+            app.actions.push(if slide < 0.0 {
+                Action::Next
+            } else {
+                Action::Previous
+            });
+        }
+    }
+    0.0
+}
 
 /// Once the song's name scrolls under the top, Spotify keeps it there in
 /// a bar of the cover's colour, with save and play and a line of progress.
@@ -1049,7 +1102,7 @@ fn up_next_card(app: &mut App, ui: &mut egui::Ui, colour: Color32) {
                     )
                     .clicked()
                     {
-                        app.actions.push(Action::Open(Page::Queue));
+                        app.actions.push(Action::OpenPlayerQueue);
                     }
                 });
             });
@@ -1164,12 +1217,13 @@ fn player_header(app: &mut App, ui: &mut egui::Ui) {
         theme::bold(13.0),
         palette.text,
     );
-    if let Some(page) = from.page
-        && ui
-            .interact(middle, Id::new("phone-player-from"), Sense::click())
-            .clicked()
-    {
-        app.actions.push(Action::Open(page));
+    if let Some(page) = from.page {
+        let response = ui.interact(middle, Id::new("phone-player-from"), Sense::click());
+        response
+            .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Link, true, &from.name));
+        if response.clicked() {
+            app.actions.push(Action::Open(page));
+        }
     }
 }
 
@@ -1453,6 +1507,20 @@ fn device_row(app: &mut App, ui: &mut egui::Ui, now: &NowPlaying) {
     if response.clicked() {
         app.actions.push(Action::ToggleDevicesPopup);
     }
+    let share = Rect::from_min_size(pos2(row.right() - 88.0, row.top()), vec2(44.0, 40.0));
+    if !now.uri.is_empty()
+        && button_in(
+            ui,
+            share,
+            Icon::Share,
+            20.0,
+            Color32::WHITE,
+            &gettext(app.locale, "Share"),
+        )
+        .clicked()
+    {
+        app.actions.push(Action::ShareLink(now.uri.clone()));
+    }
     let queue = Rect::from_min_size(pos2(row.right() - 40.0, row.top()), vec2(44.0, 40.0));
     if button_in(
         ui,
@@ -1464,7 +1532,7 @@ fn device_row(app: &mut App, ui: &mut egui::Ui, now: &NowPlaying) {
     )
     .clicked()
     {
-        app.actions.push(Action::Open(Page::Queue));
+        app.actions.push(Action::OpenPlayerQueue);
     }
 }
 
@@ -2373,6 +2441,91 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    /// While the search box is focused, past searches are rows, as in
+    /// Spotify's app: a tap searches again, the cross forgets one, and a
+    /// button under them forgets them all.
+    #[cfg(feature = "demo")]
+    #[test]
+    fn recent_searches_are_rows_while_typing() {
+        let (mut app, ctx, root) = demo_phone("phone-recent-searches");
+        ctx.enable_accesskit();
+        app.settings.search_history = vec!["massive attack".into(), "bonobo".into()];
+        app.search.committed.clear();
+        app.search.typed_at = None;
+        app.open(Page::Search);
+        for action in std::mem::take(&mut app.actions) {
+            app.apply(action, &ctx);
+        }
+        for _ in 0..3 {
+            frame(&mut app, &ctx, Vec::new());
+        }
+        let locate = |app: &mut App, label: &str| {
+            ctx.memory_mut(|memory| memory.request_focus(Id::new("global-search")));
+            let output = frame(app, &ctx, Vec::new());
+            let tree = output.platform_output.accesskit_update.expect("a tree");
+            let (_, node) = tree
+                .nodes
+                .iter()
+                .find(|(_, node)| node.label() == Some(label))
+                .unwrap_or_else(|| panic!("no {label}"));
+            let b = node.bounds().expect("a place");
+            egui::pos2(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32)
+        };
+        let row = locate(&mut app, "bonobo");
+        let other = locate(&mut app, "massive attack");
+        assert!(other.y < row.y, "the rows are not a list");
+        assert!((row.x - other.x).abs() < 1.0, "the rows are not a list");
+        let picked = |app: &mut App, at, wanted: fn(&Action) -> bool| {
+            app.actions.clear();
+            tap(app, &ctx, at);
+            assert!(app.actions.iter().any(wanted), "{:?}", app.actions);
+        };
+        picked(
+            &mut app,
+            row,
+            |action| matches!(action, Action::Search(query) if query == "bonobo"),
+        );
+        let cross = locate(&mut app, "Remove “bonobo”");
+        picked(
+            &mut app,
+            cross,
+            |action| matches!(action, Action::ForgetSearch(query) if query == "bonobo"),
+        );
+        let clear = locate(&mut app, "Clear recent searches");
+        picked(&mut app, clear, |action| {
+            matches!(action, Action::ClearSearchHistory)
+        });
+        // With the keyboard down the recents stay; Back goes to the tiles,
+        // then leaves Search.
+        app.actions.clear();
+        ctx.memory_mut(|memory| memory.surrender_focus(Id::new("global-search")));
+        frame(&mut app, &ctx, Vec::new());
+        let shown = text_positions(&frame(&mut app, &ctx, Vec::new()));
+        assert!(shown.contains_key("Recent searches"), "{shown:?}");
+        assert!(app.back_pressed(&ctx));
+        frame(&mut app, &ctx, Vec::new());
+        let shown = text_positions(&frame(&mut app, &ctx, Vec::new()));
+        assert!(!shown.contains_key("Recent searches"), "{shown:?}");
+        assert!(
+            !app.actions
+                .iter()
+                .any(|action| matches!(action, Action::Back)),
+            "{:?}",
+            app.actions
+        );
+        assert!(app.back_pressed(&ctx));
+        assert!(
+            app.actions
+                .iter()
+                .any(|action| matches!(action, Action::Back)),
+            "{:?}",
+            app.actions
+        );
+        app.apply(Action::ClearSearchHistory, &ctx);
+        assert!(app.settings.search_history.is_empty());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     /// The device list is a sheet across the foot of the screen over a
     /// dimmed page, as Spotify's is: this phone named as such, a tap to
     /// connect, and no computer's audio output picker.
@@ -3138,6 +3291,172 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    /// Every button on every phone page is big enough for a thumb and none
+    /// half covers another, the faults a finger finds first and a mouse
+    /// never does. A row may hold buttons; two buttons may not overlap in
+    /// part, as a tap there would land on whichever egui drew last.
+    #[cfg(feature = "demo")]
+    #[test]
+    fn every_phone_button_is_a_fair_target() {
+        let (mut app, ctx, root) = demo_phone("phone-targets");
+        ctx.enable_accesskit();
+        let mut faults = Vec::new();
+        let pages = [
+            Page::Home,
+            Page::Search,
+            Page::Library,
+            Page::LikedSongs,
+            Page::Playlist("pl1".into()),
+            Page::Album("alb0".into()),
+            Page::Artist("art0".into()),
+            Page::Show("sh0".into()),
+            Page::Queue,
+            Page::Settings,
+        ];
+        let views = pages
+            .iter()
+            .map(|page| (page.clone(), false))
+            .chain([(Page::Home, true)]);
+        for (page, player) in views {
+            app.open(page.clone());
+            for action in std::mem::take(&mut app.actions) {
+                app.apply(action, &ctx);
+            }
+            app.set_phone_player(player);
+            app.lyrics = Loadable::Loaded(None);
+            for _ in 0..4 {
+                frame(&mut app, &ctx, Vec::new());
+            }
+            let output = frame(&mut app, &ctx, Vec::new());
+            let tree = output.platform_output.accesskit_update.expect("a tree");
+            let screen = Rect::from_min_size(egui::Pos2::ZERO, vec2(412.0, 880.0));
+            let nodes: std::collections::HashMap<_, _> = tree.nodes.iter().cloned().collect();
+            // A button's name, or the words inside it, as a screen reader
+            // would read them.
+            let spoken = |node: &egui::accesskit::Node| {
+                let mut stack = vec![node];
+                while let Some(node) = stack.pop() {
+                    let words = [node.label(), node.value(), node.placeholder()]
+                        .into_iter()
+                        .flatten()
+                        .find(|words| !words.trim().is_empty())
+                        .unwrap_or_default();
+                    if !words.trim().is_empty() {
+                        return words.to_owned();
+                    }
+                    stack.extend(node.children().iter().filter_map(|id| nodes.get(id)));
+                }
+                String::new()
+            };
+            let buttons: Vec<(String, Rect)> = tree
+                .nodes
+                .iter()
+                .filter(|(_, node)| node.supports_action(egui::accesskit::Action::Click))
+                .filter_map(|(_, node)| {
+                    let b = node.bounds()?;
+                    let rect = Rect::from_min_max(
+                        egui::pos2(b.x0 as f32, b.y0 as f32),
+                        egui::pos2(b.x1 as f32, b.y1 as f32),
+                    );
+                    // Only what is on the screen, where a finger can reach.
+                    screen.contains_rect(rect).then(|| (spoken(node), rect))
+                })
+                .collect();
+            let name = if player {
+                "player".to_owned()
+            } else {
+                format!("{page:?}")
+            };
+            // The mini player and the tabs float over the page; what lies
+            // under them is out of a finger's reach, not in its way.
+            let chrome: Vec<Rect> = buttons
+                .iter()
+                .filter(|(label, rect)| {
+                    !player
+                        && rect.top() > screen.bottom() - 200.0
+                        && ["Now playing", "Home", "Search", "Your Library", "Create"]
+                            .contains(&label.as_str())
+                })
+                .map(|(_, rect)| *rect)
+                .collect();
+            let buttons: Vec<&(String, Rect)> = buttons
+                .iter()
+                .filter(|(_, rect)| {
+                    // The scroll bar's strip is a drag handle, not a button.
+                    let scroll_bar = (rect.width() < 12.0 && rect.height() > 200.0)
+                        || (rect.height() < 12.0 && rect.width() > 200.0);
+                    let under =
+                        !chrome.contains(rect) && chrome.iter().any(|bar| bar.intersects(*rect));
+                    !scroll_bar && !under
+                })
+                .collect();
+            for (label, rect) in &buttons {
+                // A small button may take taps in a band around it.
+                let banded = buttons.iter().any(|(other, band)| {
+                    other == label
+                        && band.contains_rect(*rect)
+                        && band.width() >= 32.0
+                        && band.height() >= 32.0
+                });
+                if (rect.width() < 32.0 || rect.height() < 32.0) && !banded {
+                    faults.push(format!("{name}: {label:?} is {:?}", rect.size()));
+                }
+                if label.trim().is_empty() {
+                    faults.push(format!("{name}: a button at {rect:?} has no name"));
+                }
+            }
+            for (i, (a, ra)) in buttons.iter().copied().enumerate() {
+                for (b, rb) in buttons[i + 1..].iter().copied() {
+                    let shared = ra.intersect(*rb);
+                    let nested = ra.contains_rect(*rb) || rb.contains_rect(*ra);
+                    if shared.width() > 2.0 && shared.height() > 2.0 && !nested {
+                        faults.push(format!("{name}: {a:?} {ra:?} overlaps {b:?} {rb:?}"));
+                    }
+                }
+            }
+            // No words drawn over other words, above the floating bars.
+            let floor = chrome
+                .iter()
+                .map(|bar| bar.top())
+                .fold(screen.bottom(), f32::min);
+            let mut words = Vec::new();
+            for clipped in &output.shapes {
+                let mut stack = vec![&clipped.shape];
+                while let Some(shape) = stack.pop() {
+                    match shape {
+                        egui::Shape::Text(text) => {
+                            let rect = text
+                                .galley
+                                .rect
+                                .translate(text.pos.to_vec2())
+                                .intersect(clipped.clip_rect)
+                                .intersect(screen);
+                            let shown = text.galley.text().trim().to_owned();
+                            if rect.is_positive() && rect.bottom() <= floor && !shown.is_empty() {
+                                words.push((shown, rect));
+                            }
+                        }
+                        egui::Shape::Vec(shapes) => stack.extend(shapes.iter()),
+                        _ => {}
+                    }
+                }
+            }
+            assert!(words.len() > 3, "{name}: no words read");
+            for (i, (a, ra)) in words.iter().enumerate() {
+                for (b, rb) in &words[i + 1..] {
+                    let shared = ra.intersect(*rb);
+                    // A shadow is the same words drawn twice.
+                    if a != b && shared.width() > 3.0 && shared.height() > 3.0 {
+                        faults.push(format!("{name}: {a:?} {ra:?} is drawn over {b:?} {rb:?}"));
+                    }
+                }
+            }
+        }
+        app.set_phone_player(false);
+        assert!(faults.is_empty(), "{}", faults.join("\n"));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     /// A dialog on the phone stays inside the screen: the 420-wide one
     /// Create opened ran off both edges, cutting its title and buttons.
     #[cfg(feature = "demo")]
@@ -3270,6 +3589,156 @@ mod tests {
             swipe(&mut app, &ctx, egui::pos2(x, 300.0), -200.0);
             app.actions.clear();
         }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// Beside the queue under the player, as in Spotify's app, a share
+    /// button hands the song's link on.
+    #[cfg(feature = "demo")]
+    #[test]
+    fn the_player_shares_the_song() {
+        let (mut app, ctx, root) = demo_phone("phone-player-share");
+        ctx.enable_accesskit();
+        app.set_phone_player(true);
+        app.lyrics = Loadable::Loaded(None);
+        let now = app.now_playing().expect("the demo plays a song");
+        for _ in 0..3 {
+            frame(&mut app, &ctx, Vec::new());
+        }
+        let output = frame(&mut app, &ctx, Vec::new());
+        let tree = output.platform_output.accesskit_update.expect("a tree");
+        let centre = |label: &str| {
+            let (_, node) = tree
+                .nodes
+                .iter()
+                .find(|(_, node)| node.label() == Some(label))
+                .unwrap_or_else(|| panic!("no {label} button"));
+            let b = node.bounds().expect("a place");
+            egui::pos2(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32)
+        };
+        let (share, queue) = (centre("Share"), centre("Queue"));
+        assert!((share.y - queue.y).abs() < 1.0, "{share:?} {queue:?}");
+        assert!(share.x < queue.x, "{share:?} {queue:?}");
+        app.actions.clear();
+        tap(&mut app, &ctx, share);
+        assert!(
+            app.actions
+                .iter()
+                .any(|action| matches!(action, Action::ShareLink(uri) if *uri == now.uri)),
+            "{:?}",
+            app.actions
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// A tap on a Library row's cover opens it, as the rest of the row
+    /// does in Spotify's app; the desktop's hover-to-play cover has no
+    /// hover to show it on a phone.
+    #[cfg(feature = "demo")]
+    #[test]
+    fn a_library_cover_opens_its_row() {
+        let (mut app, ctx, root) = demo_phone("phone-library-cover");
+        app.open(Page::Library);
+        for action in std::mem::take(&mut app.actions) {
+            app.apply(action, &ctx);
+        }
+        for _ in 0..4 {
+            frame(&mut app, &ctx, Vec::new());
+        }
+        app.actions.clear();
+        tap(&mut app, &ctx, egui::pos2(44.0, 194.0));
+        assert!(
+            app.actions
+                .iter()
+                .any(|action| matches!(action, Action::Open(_))),
+            "{:?}",
+            app.actions
+        );
+        assert!(
+            !app.actions
+                .iter()
+                .any(|action| matches!(action, Action::PlayContext { .. } | Action::TogglePlay)),
+            "{:?}",
+            app.actions
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// A sideways swipe on the player's cover changes the song, as in
+    /// Spotify; a short one or an up-and-down one does not.
+    #[cfg(feature = "demo")]
+    #[test]
+    fn a_swipe_on_the_players_cover_changes_the_song() {
+        let (mut app, ctx, root) = demo_phone("phone-cover-swipe");
+        app.set_phone_player(true);
+        app.lyrics = Loadable::Loaded(None);
+        for _ in 0..3 {
+            frame(&mut app, &ctx, Vec::new());
+        }
+        let from = egui::pos2(206.0, 250.0);
+        type Wanted = fn(&Action) -> bool;
+        let cases: [(egui::Vec2, Wanted, &str); 4] = [
+            (vec2(-160.0, 8.0), |a| matches!(a, Action::Next), "left"),
+            (
+                vec2(160.0, -8.0),
+                |a| matches!(a, Action::Previous),
+                "right",
+            ),
+            (vec2(24.0, 0.0), |_| false, "a wobble"),
+            (vec2(0.0, -200.0), |_| false, "up"),
+        ];
+        for (by, wanted, name) in cases {
+            app.set_phone_player(true);
+            app.actions.clear();
+            drag(&mut app, &ctx, from, by);
+            frame(&mut app, &ctx, Vec::new());
+            let skips = app
+                .actions
+                .iter()
+                .filter(|a| matches!(a, Action::Next | Action::Previous))
+                .count();
+            if matches!(name, "a wobble" | "up") {
+                assert_eq!(skips, 0, "{name} changed the song: {:?}", app.actions);
+            } else {
+                assert!(
+                    app.actions.iter().any(wanted),
+                    "a swipe {name} did nothing: {:?}",
+                    app.actions
+                );
+                assert_eq!(skips, 1, "one swipe, {skips} skips: {:?}", app.actions);
+            }
+            // Back to the top for the next swipe.
+            ctx.data_mut(|data| data.insert_temp(Id::new("phone-player-to-top"), true));
+            for _ in 0..3 {
+                frame(&mut app, &ctx, Vec::new());
+            }
+        }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// The queue opened from the player goes back to the player, as
+    /// Spotify's does; opened another way, back is the page before.
+    #[cfg(feature = "demo")]
+    #[test]
+    fn back_from_the_players_queue_returns_to_the_player() {
+        let (mut app, ctx, root) = demo_phone("phone-player-queue");
+        app.set_phone_player(true);
+        app.apply(Action::OpenPlayerQueue, &ctx);
+        assert_eq!(app.page(), &Page::Queue);
+        assert!(!app.phone_player_open);
+        frame(&mut app, &ctx, Vec::new());
+        app.actions.clear();
+        assert!(app.back_pressed(&ctx));
+        for action in std::mem::take(&mut app.actions) {
+            app.apply(action, &ctx);
+        }
+        assert!(app.phone_player_open, "back did not return to the player");
+        assert_ne!(app.page(), &Page::Queue);
+        // Opened from a page, the queue goes back to that page.
+        app.set_phone_player(false);
+        app.open(Page::Queue);
+        app.apply(Action::Back, &ctx);
+        assert!(!app.phone_player_open);
         let _ = std::fs::remove_dir_all(root);
     }
 

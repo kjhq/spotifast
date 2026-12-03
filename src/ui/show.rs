@@ -311,6 +311,9 @@ pub fn episode_row(
         vec2(ui.available_width(), EPISODE_ROW_HEIGHT),
         Sense::click(),
     );
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, true, episode.name.as_str())
+    });
     if !ui.is_rect_visible(rect) {
         return;
     }
