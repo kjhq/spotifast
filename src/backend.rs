@@ -6015,7 +6015,10 @@ async fn handle(
             generation,
             result: routed!(top_artists("medium_term", 20)).map(|page| page.items),
         },
-        ApiRequest::Categories => ApiResponse::Categories(routed!(categories(50))),
+        ApiRequest::Categories => ApiResponse::Categories(categories_or_builtin(
+            routed!(categories(50)),
+            api.has_shared(),
+        )),
         ApiRequest::Recommendations {
             seed_tracks,
             seed_artists,
@@ -10422,9 +10425,118 @@ mod cover_routing_tests {
     }
 }
 
+/// Genres and moods Spotify's own Search shows. A tile only searches
+/// playlists by its name, so these work without Spotify's browse list.
+const BUILTIN_CATEGORIES: &[(&str, &str)] = &[
+    ("pop", "Pop"),
+    ("hiphop", "Hip-Hop"),
+    ("rock", "Rock"),
+    ("indie_alt", "Indie"),
+    ("edm_dance", "Dance/Electronic"),
+    ("rnb", "R&B"),
+    ("latin", "Latin"),
+    ("bollywood", "Bollywood"),
+    ("kpop", "K-pop"),
+    ("chill", "Chill"),
+    ("mood", "Mood"),
+    ("workout", "Workout"),
+    ("focus", "Focus"),
+    ("sleep", "Sleep"),
+    ("party", "Party"),
+    ("romance", "Love"),
+    ("jazz", "Jazz"),
+    ("classical", "Classical"),
+    ("country", "Country"),
+    ("metal", "Metal"),
+    ("soul", "Soul"),
+    ("blues", "Blues"),
+    ("folk", "Folk & Acoustic"),
+    ("decades", "Decades"),
+];
+
+/// Spotify gives Development Mode apps made since February 2026 no browse
+/// categories, and listeners without a shared grant have only such an app.
+/// They get the built-in tiles instead of an error. A sign-in, network or
+/// rate-limit failure stays an error so Search can retry it.
+fn categories_or_builtin(
+    result: ApiResult<Vec<crate::api::models::Category>>,
+    has_shared: bool,
+) -> ApiResult<Vec<crate::api::models::Category>> {
+    let refused = match &result {
+        Ok(categories) => categories.is_empty(),
+        Err(error) => matches!(error.status(), Some(403 | 404)),
+    };
+    if has_shared || !refused {
+        return result;
+    }
+    Ok(BUILTIN_CATEGORIES
+        .iter()
+        .map(|(id, name)| crate::api::models::Category {
+            id: (*id).to_string(),
+            name: (*name).to_string(),
+            icons: Vec::new(),
+        })
+        .collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An account without a shared grant asks its own app, which Spotify
+    /// refuses; Search still gets tiles. Other failures stay errors.
+    #[test]
+    fn search_tiles_reach_an_account_without_a_shared_grant() {
+        let refused = || {
+            Err(ApiError::Status {
+                status: 403,
+                message: "Forbidden".into(),
+            })
+        };
+        let tiles = categories_or_builtin(refused(), false).expect("built-in tiles");
+        assert!(tiles.len() >= 12);
+        assert!(
+            tiles
+                .iter()
+                .all(|tile| !tile.id.is_empty() && !tile.name.is_empty())
+        );
+        assert!(categories_or_builtin(Ok(Vec::new()), false).is_ok_and(|t| !t.is_empty()));
+        assert!(
+            categories_or_builtin(
+                Err(ApiError::Status {
+                    status: 404,
+                    message: "Not found".into()
+                }),
+                false
+            )
+            .is_ok()
+        );
+
+        // With a shared grant the real answer (or its error) is kept.
+        assert!(categories_or_builtin(refused(), true).is_err());
+        // Failures Search should retry are not hidden.
+        assert!(categories_or_builtin(Err(ApiError::Network("down".into())), false).is_err());
+        assert!(categories_or_builtin(Err(ApiError::RateLimited), false).is_err());
+        assert!(
+            categories_or_builtin(
+                Err(ApiError::SignInExpired {
+                    api_source: ApiSource::Personal
+                }),
+                false
+            )
+            .is_err()
+        );
+        // Spotify's own list wins when it answers.
+        let real = vec![crate::api::models::Category {
+            id: "x".into(),
+            name: "Real".into(),
+            icons: Vec::new(),
+        }];
+        assert_eq!(
+            categories_or_builtin(Ok(real), false).unwrap()[0].name,
+            "Real"
+        );
+    }
 
     #[test]
     fn paused_bulk_pages_skip_every_session_route() {

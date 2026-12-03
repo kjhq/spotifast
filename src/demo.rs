@@ -362,47 +362,45 @@ pub fn fill_pages(app: &mut App) {
             });
     }
     for index in 0..ARTISTS.len() {
-        app.artist_pages
+        let page_ = app
+            .artist_pages
             .entry(format!("art{index}"))
-            .or_insert_with(|| {
-                let mut page_ = ArtistPage {
-                    artist: Loadable::Loaded(artist(index)),
-                    top_tracks: Loadable::Loaded(songs(index, 10)),
-                    related: Loadable::Loaded(
-                        (1..8)
-                            .map(|step| artist((index + step) % ARTISTS.len()))
-                            .collect(),
-                    ),
-                    ..ArtistPage::default()
-                };
-                // Each filter has its list, as no server answers for one.
-                for filter in DiscographyFilter::ALL {
-                    let kind = match filter {
-                        DiscographyFilter::All => None,
-                        DiscographyFilter::Albums => Some("album"),
-                        DiscographyFilter::Singles => Some("single"),
-                        DiscographyFilter::Compilations | DiscographyFilter::AppearsOn => {
-                            Some("none")
-                        }
-                    };
-                    let mut albums = PagedList::default();
-                    albums.absorb(
-                        0,
-                        page(
-                            (0..ALBUMS.len())
-                                .map(album)
-                                .filter(|album| {
-                                    kind.is_none_or(|kind| {
-                                        album.album_type.as_deref() == Some(kind)
-                                    })
-                                })
-                                .collect(),
-                        ),
-                    );
-                    page_.albums.insert(filter.groups().to_string(), albums);
-                }
-                page_
+            .or_insert_with(|| ArtistPage {
+                artist: Loadable::Loaded(artist(index)),
+                top_tracks: Loadable::Loaded(songs(index, 10)),
+                related: Loadable::Loaded(
+                    (1..8)
+                        .map(|step| artist((index + step) % ARTISTS.len()))
+                        .collect(),
+                ),
+                ..ArtistPage::default()
             });
+        // Each filter has its list, as no server answers for one; pages
+        // `populate` made already keep what they hold.
+        for filter in DiscographyFilter::ALL {
+            let kind = match filter {
+                DiscographyFilter::All => None,
+                DiscographyFilter::Albums => Some("album"),
+                DiscographyFilter::Singles => Some("single"),
+                DiscographyFilter::Compilations | DiscographyFilter::AppearsOn => Some("none"),
+            };
+            let mut albums = PagedList::default();
+            albums.absorb(
+                0,
+                page(
+                    (0..ALBUMS.len())
+                        .map(album)
+                        .filter(|album| {
+                            kind.is_none_or(|kind| album.album_type.as_deref() == Some(kind))
+                        })
+                        .collect(),
+                ),
+            );
+            page_
+                .albums
+                .entry(filter.groups().to_string())
+                .or_insert(albums);
+        }
     }
     for index in 0..4 {
         app.show_pages
@@ -13803,18 +13801,31 @@ mod tests {
     #[test]
     fn every_discography_filter_has_its_list() {
         let (_ctx, mut app) = accessible_app("discography-filters-filled");
+        // art0 comes from `populate` with its All list alone; art1 is new.
+        let all_before = app.artist_pages["art0"].albums[DiscographyFilter::All.groups()]
+            .items
+            .len();
         fill_pages(&mut app);
-        let page = &app.artist_pages["art1"];
-        for filter in DiscographyFilter::ALL {
+        for id in ["art0", "art1"] {
+            let page = &app.artist_pages[id];
+            for filter in DiscographyFilter::ALL {
+                assert!(
+                    page.albums.contains_key(filter.groups()),
+                    "{id} {filter:?} would stay loading"
+                );
+            }
             assert!(
-                page.albums.contains_key(filter.groups()),
-                "{filter:?} would stay loading"
+                !page.albums[DiscographyFilter::Singles.groups()]
+                    .items
+                    .is_empty()
             );
         }
-        assert!(
-            !page.albums[DiscographyFilter::Singles.groups()]
+        assert_eq!(
+            app.artist_pages["art0"].albums[DiscographyFilter::All.groups()]
                 .items
-                .is_empty()
+                .len(),
+            all_before,
+            "the list populate made was replaced"
         );
     }
 

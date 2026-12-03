@@ -775,6 +775,9 @@ pub struct App {
     pub show_devices: bool,
     /// The phone's full-screen Now Playing, opened from its mini player.
     pub phone_player_open: bool,
+    /// The phone's lyrics card has been seen since Now Playing opened, so
+    /// a song change asks for the new song's words at once.
+    pub(crate) phone_lyrics_asked: bool,
     /// The queue was opened from the phone's player, so Back from it
     /// returns there, as Spotify's queue does.
     pub queue_over_player: bool,
@@ -1546,6 +1549,7 @@ impl App {
             lyrics_line_shown: None,
             show_devices: false,
             phone_player_open: false,
+            phone_lyrics_asked: false,
             queue_over_player: false,
             home_shelves: HomeShelves::All,
             toasts: Vec::new(),
@@ -2702,7 +2706,7 @@ impl App {
     }
 
     /// What a device is actually playing, here or elsewhere.
-    fn now_playing_live(&self) -> Option<NowPlaying> {
+    pub(crate) fn now_playing_live(&self) -> Option<NowPlaying> {
         if self.local.is_active() && self.local_transfer_sequence != Some(self.local.track_sequence)
         {
             let track = self.local.track.as_ref()?;
@@ -4940,7 +4944,9 @@ impl App {
     /// The phone's lyrics card is left out: it asks for itself when it
     /// scrolls into view, so opening Now Playing sends nothing to LRCLIB.
     fn lyrics_shown(&self) -> bool {
-        self.show_lyrics_panel || self.lyrics_fullscreen.is_some()
+        self.show_lyrics_panel
+            || self.lyrics_fullscreen.is_some()
+            || (self.phone_player_open && self.phone_lyrics_asked)
     }
 
     /// Opens or closes the phone's Now Playing, whose lyrics card follows
@@ -4950,12 +4956,15 @@ impl App {
         if open {
             self.lyrics_following = true;
             self.lyrics_line_shown = None;
+            self.phone_lyrics_asked = false;
         }
     }
 
     /// The phone's lyrics card is on screen: asks for this song's words
     /// unless they are here, on the way, or a failure is waiting to retry.
     fn lyrics_card_shown(&mut self) {
+        // From now until Now Playing closes, a new song's words follow it.
+        self.phone_lyrics_asked = true;
         let Some(now) = self.now_playing() else {
             return;
         };
@@ -4964,6 +4973,19 @@ impl App {
         {
             self.request_lyrics();
         }
+    }
+
+    /// The name a new playlist starts with on the phone: "My playlist #N",
+    /// one past the playlists the account owns.
+    fn suggested_playlist_name(&self) -> String {
+        let user = self.user.as_ref().map(|user| user.id.clone());
+        let own = self.library.playlists.get().map_or(0, |playlists| {
+            playlists
+                .iter()
+                .filter(|playlist| playlist.owner.id.is_some() && playlist.owner.id == user)
+                .count()
+        });
+        format!("{} #{}", gettext(self.locale, "My playlist"), own + 1)
     }
 
     /// Asks for the playing track's lyrics unless they are here or on the
@@ -11922,16 +11944,20 @@ impl App {
         let live = self.now_playing_live();
         let left = match deadline {
             SleepDeadline::At(at) => at.saturating_duration_since(Instant::now()),
-            SleepDeadline::EndOf { uri, before } => match &live {
+            SleepDeadline::EndOf {
+                uri,
+                before,
+                started,
+            } => match &live {
                 Some(now) if now.uri == *uri => Duration::from_millis(u64::from(
                     now.duration_ms
                         .saturating_sub(now.position_ms)
                         .saturating_sub(300),
                 )),
                 // The song is still to start: look again shortly.
-                Some(now) if before.as_ref() == Some(&now.uri) => SLEEP_PENDING_POLL,
-                None if before.is_some() => SLEEP_PENDING_POLL,
-                // Another song has begun.
+                Some(now) if !started && before.as_ref() == Some(&now.uri) => SLEEP_PENDING_POLL,
+                None if !started => SLEEP_PENDING_POLL,
+                // Another song has begun, or the song has stopped.
                 _ => Duration::ZERO,
             },
         };
@@ -11945,10 +11971,15 @@ impl App {
         use crate::model::SleepDeadline;
         // The song the timer waits for has started.
         let live = self.now_playing_live().map(|now| now.uri);
-        if let Some(SleepDeadline::EndOf { uri, before }) = &mut self.sleep_timer
+        if let Some(SleepDeadline::EndOf {
+            uri,
+            before,
+            started,
+        }) = &mut self.sleep_timer
             && live.as_ref() == Some(uri)
         {
             *before = None;
+            *started = true;
         }
         if let Some(at) = self.sleep_pause_check
             && at <= Instant::now()
@@ -13679,7 +13710,11 @@ impl App {
                 // which every shuffled play goes through.
                 self.play_request(PlayRequest::context(uri), true);
             }
-            Action::TogglePlay => self.toggle_play(),
+            Action::TogglePlay => {
+                // The listener's own choice outranks the timer's pause check.
+                self.sleep_pause_check = None;
+                self.toggle_play();
+            }
             Action::LoadArtistCard(id) => {
                 // Checked again here: the frame may have asked twice, or
                 // the network gone, since it was drawn.
@@ -13695,19 +13730,20 @@ impl App {
             }
             Action::SetSleepTimer(choice) => {
                 use crate::model::{SleepChoice, SleepDeadline};
+                self.sleep_pause_check = None;
                 self.sleep_timer = match choice {
                     None => None,
                     Some(SleepChoice::Minutes(minutes)) => Some(SleepDeadline::At(
                         Instant::now() + Duration::from_secs(u64::from(minutes) * 60),
                     )),
                     Some(SleepChoice::EndOfTrack) => self.now_playing().map(|now| {
-                        let before = self
-                            .now_playing_live()
-                            .map(|live| live.uri)
-                            .filter(|live| *live != now.uri);
+                        let live = self.now_playing_live().map(|live| live.uri);
+                        let started = live.as_deref() == Some(now.uri.as_str());
+                        let before = live.filter(|live| *live != now.uri);
                         SleepDeadline::EndOf {
                             uri: now.uri,
                             before,
+                            started,
                         }
                     }),
                 };
@@ -14116,6 +14152,14 @@ impl App {
                 }
             }
             Action::ShowDialog(mut dialog) => {
+                // Spotify's phone fills in "My playlist #N", the next of the
+                // account's own.
+                if crate::ui::phone::enabled()
+                    && let Dialog::CreatePlaylist { name, .. } = &mut dialog
+                    && name.is_empty()
+                {
+                    *name = self.suggested_playlist_name();
+                }
                 if let Dialog::EditPlaylist { id, cover, .. } = &mut dialog
                     && let Some(request) = self.cover_uploads.get(id)
                 {

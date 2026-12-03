@@ -1163,10 +1163,13 @@ pub enum SleepDeadline {
     /// When this song (its URI) is over. `before` is the song a device
     /// still reported when the timer was set, as after Next the app shows
     /// the coming song first: the timer waits for that one to start rather
-    /// than counting the old one's end.
+    /// than counting the old one's end. `started` says the song has been
+    /// heard playing; until then, nothing playing (a restored song not yet
+    /// started) is still waiting, not over.
     EndOf {
         uri: String,
         before: Option<String>,
+        started: bool,
     },
 }
 

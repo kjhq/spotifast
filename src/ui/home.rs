@@ -354,15 +354,27 @@ fn quick_access(app: &mut App, ui: &mut egui::Ui) {
 /// A phone tile's name: up to two lines, centred on the tile, ending in an
 /// ellipsis when it runs longer.
 fn paint_two_lines(ui: &egui::Ui, rect: Rect, text: &str, colour: egui::Color32) {
-    let mut job =
-        egui::text::LayoutJob::simple(text.to_owned(), theme::bold(13.0), colour, rect.width());
-    job.wrap.max_rows = 2;
-    job.wrap.break_anywhere = false;
-    let galley = ui.painter().layout_job(job);
+    // The app's bidi layout, so a name mixing directions reads in order
+    // and a right-to-left one sits at the right.
+    let galley = crate::bidi::layout(
+        ui.painter(),
+        text,
+        theme::bold(13.0),
+        colour,
+        rect.width(),
+        2,
+        Some('…'),
+    );
     let top = rect.center().y - galley.size().y / 2.0;
-    ui.painter()
-        .with_clip_rect(rect)
-        .galley(pos2(rect.left(), top), galley, colour);
+    let line = Rect::from_min_size(
+        pos2(rect.left(), top),
+        egui::vec2(rect.width(), galley.size().y),
+    );
+    ui.painter().with_clip_rect(rect).galley(
+        crate::bidi::galley_pos(line, &galley),
+        galley,
+        colour,
+    );
 }
 
 /// Renders session Home cards or approximate fallback cards in the same shelf.

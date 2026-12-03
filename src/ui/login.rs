@@ -618,16 +618,10 @@ fn proxy_fields(ui: &mut egui::Ui, app: &mut App) {
     let palette = app.palette;
     let mut changed = false;
     let mut apply = false;
+    // Measured as the buttons draw themselves, padding and all.
     let row_width: f32 = ProxyMode::ALL
         .iter()
-        .map(|choice| {
-            let galley = ui.painter().layout_no_wrap(
-                choice.label(app.locale).into_owned(),
-                theme::medium(13.0),
-                palette.text,
-            );
-            galley.size().x + 24.0
-        })
+        .map(|choice| theme::soft_button_width(ui, &choice.label(app.locale)))
         .sum::<f32>()
         + 6.0 * (ProxyMode::ALL.len() - 1) as f32;
     let mut choices = |ui: &mut egui::Ui| {

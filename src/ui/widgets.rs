@@ -2218,6 +2218,7 @@ pub(crate) fn track_row_response(
 const QUEUE_SWIPE: f32 = 96.0;
 
 /// A sideways swipe on one row, this frame.
+#[derive(Debug)]
 enum RowSwipe {
     None,
     /// The finger is down and has moved this far sideways.
@@ -2254,7 +2255,7 @@ fn row_swipe(ui: &Ui, rect: Rect, id: egui::Id) -> RowSwipe {
             .data_mut(|data| data.insert_temp(key, (origin.x, slide)));
         return RowSwipe::Moving(slide);
     }
-    let Some((start, slide)) = ui
+    let Some((start, _)) = ui
         .ctx()
         .data_mut(|data| data.remove_temp::<(f32, f32)>(key))
     else {
@@ -2285,10 +2286,12 @@ fn row_swipe(ui: &Ui, rect: Rect, id: egui::Id) -> RowSwipe {
         }
         (lifted, cancelled)
     });
-    if cancelled {
+    // No lift in this frame: the row stopped drawing while the finger was
+    // down (a page change, a sheet), and an old slide queues nothing.
+    let Some(lifted) = lifted.filter(|_| !cancelled) else {
         return RowSwipe::None;
-    }
-    let slide = lifted.map_or(slide, |x| (x - start).clamp(0.0, rect.width() * 0.6));
+    };
+    let slide = (lifted - start).clamp(0.0, rect.width() * 0.6);
     RowSwipe::Released(slide)
 }
 
@@ -3977,17 +3980,34 @@ pub fn error_row(ui: &mut Ui, app: &mut App, message: &str, retry: Option<Page>)
 
 /// An error row whose Retry button does `retry`.
 pub fn error_row_retrying(ui: &mut Ui, app: &mut App, message: &str, retry: Option<Action>) {
+    shelf_error_row(ui, app, None, message, retry);
+}
+
+/// What an error row says: the tidied message, after the name of what
+/// failed when there is one.
+fn shelf_error_text(shelf: Option<&str>, message: &str, locale: Locale) -> String {
+    let detail = sanitize_error_message(message, locale);
+    match shelf {
+        Some(shelf) => format!("{shelf}: {detail}"),
+        None => detail.into_owned(),
+    }
+}
+
+/// An error row that names what failed (`shelf`) apart from the message,
+/// so tidying a raw error up never hides which list it was.
+pub fn shelf_error_row(
+    ui: &mut Ui,
+    app: &mut App,
+    shelf: Option<&str>,
+    message: &str,
+    retry: Option<Action>,
+) {
     let palette = app.palette;
-    let sanitized = sanitize_error_message(message, app.locale);
+    let sanitized = shelf_error_text(shelf, message, app.locale);
     ui.horizontal(|ui| {
         ui.add_space(8.0);
         theme::icon(ui, Icon::CircleAlert, 16.0, palette.danger);
-        theme::text(
-            ui,
-            sanitized.as_ref(),
-            theme::regular(13.0),
-            palette.secondary,
-        );
+        theme::text(ui, sanitized, theme::regular(13.0), palette.secondary);
         if let Some(action) = retry
             && theme::soft_button(
                 ui,
@@ -5033,6 +5053,103 @@ pub fn copyable_text(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A swipe on a row that stops drawing before the finger lifts (the
+    /// page changed under it) queues nothing when the row draws again.
+    #[test]
+    fn an_interrupted_row_swipe_queues_nothing() {
+        let ctx = egui::Context::default();
+        let row = Rect::from_min_size(pos2(0.0, 100.0), vec2(400.0, 56.0));
+        let id = egui::Id::new("row");
+        let frame = |events: Vec<egui::Event>, drawn: bool| {
+            let mut swipe = None;
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 800.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    super::super::touch::follow(ui.ctx());
+                    if drawn {
+                        swipe = Some(row_swipe(ui, row, id));
+                    }
+                },
+            )
+            .textures_delta
+            .clear();
+            swipe
+        };
+        let touch = |phase, pos| egui::Event::Touch {
+            device_id: egui::TouchDeviceId(1),
+            id: egui::TouchId(0),
+            phase,
+            pos,
+            force: None,
+        };
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let from = pos2(40.0, 128.0);
+        frame(Vec::new(), true);
+        frame(
+            vec![
+                touch(egui::TouchPhase::Start, from),
+                egui::Event::PointerMoved(from),
+                button(from, true),
+            ],
+            true,
+        );
+        let mut at = from;
+        let mut moving = None;
+        for step in 1..=8 {
+            at = from + vec2(160.0 * step as f32 / 8.0, 0.0);
+            moving = frame(
+                vec![
+                    touch(egui::TouchPhase::Move, at),
+                    egui::Event::PointerMoved(at),
+                ],
+                true,
+            );
+        }
+        assert!(
+            matches!(moving, Some(RowSwipe::Moving(slide)) if slide > 100.0),
+            "the row did not follow the finger"
+        );
+        // The row is gone when the finger lifts, and back a frame later.
+        frame(
+            vec![
+                touch(egui::TouchPhase::End, at),
+                button(at, false),
+                egui::Event::PointerGone,
+            ],
+            false,
+        );
+        let back = frame(Vec::new(), true);
+        assert!(
+            matches!(back, Some(RowSwipe::None)),
+            "an old slide was queued: {back:?}"
+        );
+    }
+
+    /// Two shelves that fail with network errors still say which is which:
+    /// the tidied message keeps the shelf's name in front of it.
+    #[test]
+    fn a_tidied_shelf_error_keeps_the_shelf_name() {
+        let raw = "error sending request for url (https://api.spotify.com/v1/me/albums)";
+        let albums = shelf_error_text(Some("Albums"), raw, Locale::default());
+        let podcasts = shelf_error_text(Some("Podcasts"), raw, Locale::default());
+        assert!(albums.starts_with("Albums: "), "{albums}");
+        assert!(podcasts.starts_with("Podcasts: "), "{podcasts}");
+        assert!(!albums.contains("https://"), "{albums}");
+        assert_eq!(
+            shelf_error_text(None, raw, Locale::default()),
+            sanitize_error_message(raw, Locale::default())
+        );
+    }
 
     /// On a desktop with a touch screen, a finger's sideways swipe moves an
     /// overflowing chip row, while the mouse's drag and wheel do exactly

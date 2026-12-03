@@ -2019,7 +2019,13 @@ fn lyrics_card(app: &mut App, ui: &mut egui::Ui, colour: Color32) {
             ui.add_space(8.0);
             ui.allocate_ui(vec2(ui.available_width(), 340.0), |ui| {
                 ui.set_height(340.0);
-                super::lyrics::contents(app, ui);
+                // Never another song's words (nor its timings to seek by):
+                // until this song's arrive, the card waits.
+                if current || app.lyrics_uri.is_none() {
+                    super::lyrics::contents(app, ui);
+                } else {
+                    super::widgets::loading_row(ui, &palette, app.locale);
+                }
             })
             .response
             .rect
@@ -3555,6 +3561,7 @@ mod tests {
         app.sleep_timer = Some(SleepDeadline::EndOf {
             uri: "spotify:track:before".into(),
             before: None,
+            started: true,
         });
         app.background_frame(&ctx);
         assert!(app.sleep_timer.is_none() && !app.believed_playing());
@@ -3567,9 +3574,29 @@ mod tests {
         app.sleep_timer = Some(SleepDeadline::EndOf {
             uri: "spotify:track:coming".into(),
             before: Some(live),
+            started: false,
         });
         app.background_frame(&ctx);
         assert!(app.sleep_timer.is_some(), "the timer ended before its song");
+        assert!(app.believed_playing());
+
+        // A restored song not yet started, with nothing playing: the timer
+        // waits for it rather than ending at once.
+        app.apply(Action::TogglePlay, &ctx);
+        app.sleep_timer = Some(SleepDeadline::EndOf {
+            uri: "spotify:track:restored".into(),
+            before: None,
+            started: false,
+        });
+        let saved = app.local.track.take();
+        let saved_remote = app.remote.take();
+        assert!(app.now_playing_live().is_none(), "something still plays");
+        app.background_frame(&ctx);
+        assert!(app.sleep_timer.is_some(), "the timer ended before its song");
+        app.local.track = saved;
+        app.remote = saved_remote;
+        app.sleep_timer = None;
+        app.apply(Action::TogglePlay, &ctx);
         assert!(app.believed_playing());
 
         // A Pause from the lock screen that lands with the timer's end
@@ -3599,6 +3626,19 @@ mod tests {
             "the refused pause was not tried again"
         );
         assert!(app.sleep_pause_check.is_none());
+
+        // Played again by the listener after the timer's pause: the check
+        // does not pause it a second time.
+        app.apply(Action::TogglePlay, &ctx);
+        app.sleep_timer = Some(SleepDeadline::At(
+            std::time::Instant::now() - std::time::Duration::from_secs(1),
+        ));
+        app.background_frame(&ctx);
+        assert!(app.sleep_pause_check.is_some());
+        app.apply(Action::TogglePlay, &ctx);
+        assert!(app.sleep_pause_check.is_none(), "the resume kept the check");
+        assert!(app.believed_playing());
+        app.apply(Action::TogglePlay, &ctx);
 
         // An hour reads as one, and turning the timer off says so.
         let said = |app: &App| app.toasts.last().map(|toast| toast.message.clone());
@@ -3718,8 +3758,21 @@ mod tests {
     fn your_library_keeps_its_place_through_a_new_window() {
         let (mut app, ctx, root) = demo_phone("phone-library-scroll");
         app.open(Page::Library);
-        let key = Page::Library.encode();
-        app.restore_scroll = Some((key.clone(), 120.0));
+        for _ in 0..3 {
+            frame(&mut app, &ctx, Vec::new());
+        }
+        // Scrolled down in Albums.
+        ctx.data_mut(|data| {
+            data.insert_temp(
+                Id::new("sidebar-filter"),
+                crate::settings::LibraryShelf::Albums,
+            );
+            data.insert_temp(Id::new("sidebar-filter-all"), false);
+        });
+        frame(&mut app, &ctx, Vec::new());
+        let key = app.page_scroll.as_ref().expect("no place kept").0.clone();
+        // The demo's Albums shelf scrolls a little way only.
+        app.restore_scroll = Some((key.clone(), 24.0));
         for _ in 0..3 {
             frame(&mut app, &ctx, Vec::new());
         }
@@ -3729,14 +3782,21 @@ mod tests {
                 .filter(|(at, _)| *at == key)
                 .map(|at| at.1)
         };
-        assert_eq!(place(&app), Some(120.0));
+        assert_eq!(place(&app), Some(24.0));
         let ctx = egui::Context::default();
         app.attach(&ctx);
         crate::theme::apply(&ctx, &app.palette);
         for _ in 0..3 {
             frame(&mut app, &ctx, Vec::new());
         }
-        assert_eq!(place(&app), Some(120.0), "the new window lost the place");
+        assert_eq!(place(&app), Some(24.0), "the new window lost the place");
+        assert_eq!(
+            ctx.data(
+                |data| data.get_temp::<crate::settings::LibraryShelf>(Id::new("sidebar-filter"))
+            ),
+            Some(crate::settings::LibraryShelf::Albums),
+            "the new window lost the shelf"
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -4489,7 +4549,6 @@ mod tests {
             "Middle-click autoscroll",
             "Mini player",
             "MilkDrop",
-            "Updates",
             "Keyboard shortcuts",
             "Open themes folder",
             "Compact library sidebar",
@@ -4502,6 +4561,12 @@ mod tests {
                 "{desktop_only} is offered on a phone"
             );
         }
+        // A computer in the phone layout keeps its own updater's choices.
+        assert_eq!(
+            seen.contains("Updates"),
+            !cfg!(target_os = "android"),
+            "{seen:?}"
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -5925,11 +5990,14 @@ mod tests {
     #[test]
     fn a_new_playlist_is_named_on_its_own_screen() {
         let (mut app, ctx, root) = demo_phone("phone-create-playlist");
-        app.dialog = Some(crate::model::Dialog::CreatePlaylist {
-            name: String::new(),
-            public: false,
-            add_uris: Vec::new(),
-        });
+        app.apply(
+            Action::ShowDialog(crate::model::Dialog::CreatePlaylist {
+                name: String::new(),
+                public: false,
+                add_uris: Vec::new(),
+            }),
+            &ctx,
+        );
         let run = |app: &mut App, events: Vec<egui::Event>| {
             let mut output = ctx.run_ui(
                 egui::RawInput {
@@ -6008,11 +6076,14 @@ mod tests {
     #[test]
     fn a_new_playlist_can_be_made_on_a_short_screen() {
         let (mut app, ctx, root) = demo_phone("phone-create-short");
-        app.dialog = Some(crate::model::Dialog::CreatePlaylist {
-            name: String::new(),
-            public: false,
-            add_uris: Vec::new(),
-        });
+        app.apply(
+            Action::ShowDialog(crate::model::Dialog::CreatePlaylist {
+                name: String::new(),
+                public: false,
+                add_uris: Vec::new(),
+            }),
+            &ctx,
+        );
         let height = 300.0;
         let run = |app: &mut App, events: Vec<egui::Event>| {
             let mut output = ctx.run_ui(
@@ -6517,6 +6588,31 @@ mod tests {
             app.actions
                 .iter()
                 .any(|action| matches!(action, Action::LyricsCardShown))
+        );
+        for action in std::mem::take(&mut app.actions) {
+            app.apply(action, &ctx);
+        }
+        assert!(app.phone_lyrics_asked);
+        // Words that came back for another song are never shown here.
+        let other = crate::demo::sample_lyrics();
+        let words: Vec<String> = other.lines.iter().map(|line| line.text.clone()).collect();
+        app.lyrics_uri = Some("spotify:track:another".into());
+        app.lyrics = Loadable::Loaded(Some(other));
+        let mut seen = Vec::new();
+        for _ in 0..2 {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(tall),
+                    ..Default::default()
+                },
+                |ui| show(&mut app, ui),
+            );
+            output.textures_delta.clear();
+            seen = text_positions(&output).into_keys().collect();
+        }
+        assert!(
+            !seen.iter().any(|text| words.contains(text)),
+            "another song's words: {seen:?}"
         );
         let _ = std::fs::remove_dir_all(root);
     }

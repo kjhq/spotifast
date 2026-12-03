@@ -1803,9 +1803,10 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             |_| {},
         );
         // The row's control slot is right-to-left and too narrow for four
-        // choices; they sit on this line so they read Off, System, HTTP, SOCKS5.
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
+        // choices; they sit on this line so they read Off, System, HTTP, SOCKS5,
+        // and wrap onto the next on a screen too narrow for all four.
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
             for choice in ProxyMode::ALL {
                 if theme::soft_button(
                     ui,
@@ -2493,8 +2494,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 if ui.available_width() >= count * 20.0 {
                     sliders(ui);
                 } else {
-                    let touch =
-                        super::phone::enabled() || ui.input(|input| input.has_touch_screen());
+                    let touch = super::phone::enabled() || super::touch::finger(ui.ctx());
                     super::touch::horizontal(
                         ui,
                         "eq-bands",
@@ -2626,8 +2626,10 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             ),
         ),
     ];
-    // The updater installs desktop packages; a phone updates its app elsewhere.
-    if desktop && section_matches(&needle, &updates, &update_rows) {
+    // The updater installs desktop packages; a phone updates its app
+    // elsewhere. A computer in the phone layout still updates itself, so
+    // its choices stay.
+    if !cfg!(target_os = "android") && section_matches(&needle, &updates, &update_rows) {
         any_visible = true;
         section(ui, &palette, &updates, |ui| {
             filtered_row_sized(
@@ -2968,6 +2970,14 @@ fn hertz(hz: f32) -> String {
 /// One vertical slider in the app's own style: the track filled from
 /// 0 dB, the handle in the middle when flat, a double-click to put it
 /// back there. Returns whether it moved.
+/// Whether a drag may set a slider's gain: always with a mouse; with a
+/// finger only once it has gone up or down, so a sideways swipe through
+/// the bands scrolls them and leaves every gain where it was.
+fn slider_drag_allowed(ctx: &egui::Context) -> bool {
+    let finger = super::phone::enabled() || super::touch::finger(ctx);
+    !finger || super::touch::axis(ctx) == Some(super::touch::Axis::Vertical)
+}
+
 fn eq_slider(
     ui: &mut egui::Ui,
     palette: &Palette,
@@ -2987,7 +2997,7 @@ fn eq_slider(
         if response.double_clicked() {
             *value = 0.0;
             changed = true;
-        } else if (response.dragged() || response.clicked())
+        } else if ((response.dragged() && slider_drag_allowed(ui.ctx())) || response.clicked())
             && let Some(pos) = response.interact_pointer_pos()
         {
             let db = (track.bottom() - pos.y) / track.height() * 2.0 * range - range;
@@ -3080,6 +3090,74 @@ fn eq_curve(ui: &mut egui::Ui, palette: &Palette, settings: &crate::eq::EqSettin
 #[cfg(test)]
 mod tests {
     use super::{RELEASE_NOTES_URL, RowText, row_matches, section_matches};
+
+    /// A finger swiping sideways across an equalizer slider leaves its gain
+    /// alone; the same finger dragging up sets it, as the mouse does.
+    #[test]
+    fn a_sideways_swipe_leaves_the_equalizer_alone() {
+        use egui::{Pos2, Rect, Vec2, pos2, vec2};
+        let gain_after = |by: Vec2| {
+            let ctx = egui::Context::default();
+            let mut gain = 0.0_f32;
+            let mut frame = |events: Vec<egui::Event>| {
+                ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 400.0))),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        crate::ui::touch::follow(ui.ctx());
+                        let palette = crate::theme::Palette::dark();
+                        super::eq_slider(ui, &palette, "1k", &mut gain, true, 40.0);
+                    },
+                )
+                .textures_delta
+                .clear();
+            };
+            let touch = |phase, pos| egui::Event::Touch {
+                device_id: egui::TouchDeviceId(1),
+                id: egui::TouchId(0),
+                phase,
+                pos,
+                force: None,
+            };
+            let button = |pos, pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            // Above the handle, which sits at 0 dB in the middle.
+            let from = pos2(20.0, 30.0);
+            frame(Vec::new());
+            frame(vec![
+                touch(egui::TouchPhase::Start, from),
+                egui::Event::PointerMoved(from),
+                button(from, true),
+            ]);
+            let mut at = from;
+            for step in 1..=8 {
+                at = from + by * step as f32 / 8.0;
+                frame(vec![
+                    touch(egui::TouchPhase::Move, at),
+                    egui::Event::PointerMoved(at),
+                ]);
+            }
+            frame(vec![
+                touch(egui::TouchPhase::End, at),
+                button(at, false),
+                egui::Event::PointerGone,
+            ]);
+            gain
+        };
+        assert_eq!(
+            gain_after(vec2(120.0, 0.0)),
+            0.0,
+            "a swipe changed the gain"
+        );
+        assert!(gain_after(vec2(0.0, -20.0)) > 0.0, "a drag up did not");
+    }
 
     /// macOS has a menu bar where Linux and Windows have a tray, and the
     /// start-up choices say so (#1006).

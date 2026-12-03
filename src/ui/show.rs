@@ -525,7 +525,8 @@ pub fn episode_row(
         .show_sheet(|ui| widgets::item_menu(ui, app, &item, None, None));
     // A double click plays it, and so does activating the row from the
     // keyboard or a screen reader, which has no double click.
-    if response.double_clicked() || activated(&response) {
+    // Not again while it is starting, as its Play button shows.
+    if (response.double_clicked() || activated(&response)) && !app.play_pending(&episode.uri) {
         app.actions.push(Action::PlayEpisode {
             uri: episode.uri.clone(),
             resume_ms: episode.resume_ms(),
@@ -794,7 +795,7 @@ fn phone_episode_row(
         .phone_sheet(&palette)
         .show_sheet(|ui| widgets::item_menu(ui, app, &item, None, None));
     // A screen reader's activation plays it; a finger uses Play.
-    if activated(&response) {
+    if activated(&response) && !app.play_pending(&episode.uri) {
         app.actions.push(Action::PlayEpisode {
             uri: episode.uri.clone(),
             resume_ms: episode.resume_ms(),

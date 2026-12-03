@@ -1169,12 +1169,26 @@ fn contents(app: &mut App, ui: &mut egui::Ui, grid_art: Option<Rect>, phone: boo
     }
 
     let filter_id = egui::Id::new("sidebar-filter");
+    let all_id = egui::Id::new("sidebar-filter-all");
+    // A new window (Android remakes it) forgets egui's memory: the shelf
+    // comes back with the place saved for it, never another shelf's place.
+    if phone
+        && ui.data(|data| data.get_temp::<Filter>(filter_id)).is_none()
+        && let Some((shelf, everything)) = app
+            .restore_scroll
+            .as_ref()
+            .and_then(|(key, _)| library_shelf_of(key))
+    {
+        ui.data_mut(|data| {
+            data.insert_temp(filter_id, shelf);
+            data.insert_temp(all_id, everything);
+        });
+    }
     let mut filter = ui
         .data(|data| data.get_temp::<Filter>(filter_id))
         .unwrap_or_default();
     // The phone opens on everything at once, as Spotify does: no chip is
     // chosen until a tap narrows the list to one kind.
-    let all_id = egui::Id::new("sidebar-filter-all");
     let mut all = phone
         && ui
             .data(|data| data.get_temp::<bool>(all_id))
@@ -1443,6 +1457,8 @@ fn contents(app: &mut App, ui: &mut egui::Ui, grid_art: Option<Rect>, phone: boo
     // Under All, a shelf that failed says so on its own and retries alone,
     // keeping what it and the others loaded.
     let mut shelf_errors: Vec<(Page, String)> = Vec::new();
+    // Under All, a shelf still on its way: a search may yet match in it.
+    let mut shelf_pending = false;
     let kinds: &[Filter] = if all {
         &[
             Filter::Playlists,
@@ -1507,6 +1523,11 @@ fn contents(app: &mut App, ui: &mut egui::Ui, grid_art: Option<Rect>, phone: boo
                 if all {
                     if let Some(message) = &app.library.albums.error {
                         shelf_errors.push((Page::Albums, message.clone()));
+                    } else if app.library.albums.loading
+                        || !app.library.albums.loaded_once
+                        || app.library.albums.can_load_more()
+                    {
+                        shelf_pending = true;
                     }
                 } else {
                     loading = app.library.albums.loading && app.library.albums.items.is_empty();
@@ -1542,6 +1563,11 @@ fn contents(app: &mut App, ui: &mut egui::Ui, grid_art: Option<Rect>, phone: boo
                 if all {
                     if let Some(message) = &app.library.artists.error {
                         shelf_errors.push((Page::Artists, message.clone()));
+                    } else if app.library.artists.loading
+                        || !app.library.artists.loaded_once
+                        || app.library.artists.can_load_more()
+                    {
+                        shelf_pending = true;
                     }
                 } else {
                     loading = app.library.artists.loading && app.library.artists.items.is_empty();
@@ -1584,6 +1610,11 @@ fn contents(app: &mut App, ui: &mut egui::Ui, grid_art: Option<Rect>, phone: boo
                 if all {
                     if let Some(message) = &app.library.shows.error {
                         shelf_errors.push((Page::Podcasts, message.clone()));
+                    } else if app.library.shows.loading
+                        || !app.library.shows.loaded_once
+                        || app.library.shows.can_load_more()
+                    {
+                        shelf_pending = true;
                     }
                 } else {
                     loading = app.library.shows.loading && app.library.shows.items.is_empty();
@@ -1616,7 +1647,7 @@ fn contents(app: &mut App, ui: &mut egui::Ui, grid_art: Option<Rect>, phone: boo
 
     // Your Library is a page of its own on the phone: its list keeps its
     // place through a new window as the other pages do.
-    let library_key = phone.then(|| Page::Library.encode());
+    let library_key = phone.then(|| library_scroll_key(filter, all));
     let list = crate::autoscroll::show(
         ui,
         {
@@ -1641,7 +1672,7 @@ fn contents(app: &mut App, ui: &mut egui::Ui, grid_art: Option<Rect>, phone: boo
             {
                 super::widgets::scroll_during_drag(ui);
             }
-            if loading {
+            if loading || (shelf_pending && entries.is_empty()) {
                 super::widgets::loading_row(ui, &palette, app.locale);
             }
             if let Some(error) = &error {
@@ -1653,15 +1684,15 @@ fn contents(app: &mut App, ui: &mut egui::Ui, grid_art: Option<Rect>, phone: boo
                     Page::Artists => gettext(app.locale, "Artists"),
                     _ => gettext(app.locale, "Podcasts"),
                 };
-                let message = format!("{shelf}: {message}");
-                super::widgets::error_row_retrying(
+                super::widgets::shelf_error_row(
                     ui,
                     app,
-                    &message,
+                    Some(&shelf),
+                    message,
                     Some(Action::LoadMore(page.clone())),
                 );
             }
-            if entries.is_empty() && !loading && error.is_none() {
+            if entries.is_empty() && !loading && !shelf_pending && error.is_none() {
                 ui.add_space(12.0);
                 theme::subtle(
                     ui,
@@ -2024,6 +2055,25 @@ fn contents(app: &mut App, ui: &mut egui::Ui, grid_art: Option<Rect>, phone: boo
     if let Some(key) = library_key {
         app.page_scroll = Some((key, list.state.offset.y));
     }
+}
+
+/// The phone's Your Library place is kept per shelf: the key names the
+/// page, the chosen shelf and whether All is on.
+fn library_scroll_key(shelf: Filter, everything: bool) -> String {
+    format!("{}#{shelf:?}#{everything}", Page::Library.encode())
+}
+
+/// The shelf and All a saved Your Library place belongs to.
+fn library_shelf_of(key: &str) -> Option<(Filter, bool)> {
+    [
+        Filter::Playlists,
+        Filter::Albums,
+        Filter::Artists,
+        Filter::Podcasts,
+    ]
+    .into_iter()
+    .flat_map(|shelf| [(shelf, false), (shelf, true)])
+    .find(|(shelf, everything)| library_scroll_key(*shelf, *everything) == key)
 }
 
 const EXPANDED_ART_GAP: f32 = 10.0;
