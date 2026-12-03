@@ -80,11 +80,27 @@ fn screen_id() -> Id {
     Id::new("phone-screen")
 }
 
+/// The colour at the top of the screen this frame, which the status bar
+/// above it takes on Android.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub(crate) fn top_colour(ctx: &egui::Context) -> Option<Color32> {
+    ctx.data(|data| data.get_temp::<Color32>(top_colour_id()))
+}
+
+fn set_top_colour(ctx: &egui::Context, colour: Color32) {
+    ctx.data_mut(|data| data.insert_temp(top_colour_id(), colour));
+}
+
+fn top_colour_id() -> Id {
+    Id::new("phone-top-colour")
+}
+
 pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
     super::touch::update(ui.ctx());
     let screen = ui.max_rect();
     ui.ctx()
         .data_mut(|data| data.insert_temp(screen_id(), screen));
+    set_top_colour(ui.ctx(), app.palette.window);
     let now = app.now_playing();
     if app.phone_player_open {
         if let Some(now) = &now {
@@ -719,6 +735,8 @@ fn search_header(app: &mut App, ui: &mut egui::Ui) {
 fn now_playing(app: &mut App, ui: &mut egui::Ui, now: &NowPlaying) {
     let palette = app.palette;
     let colour = cover_colour(app, now);
+    // Spotify's player colours the status bar too.
+    set_top_colour(ui.ctx(), colour);
     egui::CentralPanel::default()
         .frame(Frame::new().fill(palette.window))
         .show(ui, |ui| {
@@ -854,7 +872,7 @@ fn song_row(app: &mut App, ui: &mut egui::Ui, now: &NowPlaying) {
     let palette = app.palette;
     let buttons = if now.is_episode { 0.0 } else { 48.0 };
     let width = ui.available_width();
-    let (row, _) = ui.allocate_exact_size(vec2(width, 50.0), Sense::hover());
+    let (row, _) = ui.allocate_exact_size(vec2(width, 58.0), Sense::hover());
     let text = Rect::from_min_max(row.min, pos2(row.right() - buttons, row.bottom()));
     let mut text_ui = ui.new_child(
         UiBuilder::new()
@@ -863,7 +881,7 @@ fn song_row(app: &mut App, ui: &mut egui::Ui, now: &NowPlaying) {
     );
     text_ui.set_clip_rect(text.intersect(ui.clip_rect()));
     text_ui.spacing_mut().item_spacing.y = 3.0;
-    if theme::link(&mut text_ui, &now.title, theme::bold(22.0), palette.text).clicked() {
+    if theme::link(&mut text_ui, &now.title, theme::bold(24.0), palette.text).clicked() {
         if let Some(id) = &now.album_id {
             app.actions.push(Action::Open(Page::Album(id.clone())));
         } else if let Some(id) = &now.show_id {
@@ -874,13 +892,13 @@ fn song_row(app: &mut App, ui: &mut egui::Ui, now: &NowPlaying) {
         ui.spacing_mut().item_spacing.x = 0.0;
         let soft = Color32::from_white_alpha(200);
         if now.artists.is_empty() {
-            theme::text(ui, &now.subtitle, theme::regular(16.0), soft);
+            theme::text(ui, &now.subtitle, theme::regular(18.0), soft);
         }
         for (index, artist) in now.artists.iter().enumerate() {
             if index > 0 {
-                theme::text(ui, ", ", theme::regular(16.0), soft);
+                theme::text(ui, ", ", theme::regular(18.0), soft);
             }
-            if theme::link(ui, &artist.name, theme::regular(16.0), soft).clicked()
+            if theme::link(ui, &artist.name, theme::regular(18.0), soft).clicked()
                 && let Some(id) = &artist.id
             {
                 app.actions.push(Action::Open(Page::Artist(id.clone())));
@@ -975,7 +993,10 @@ fn seek(app: &mut App, ui: &mut egui::Ui, now: &NowPlaying) {
 fn transport(app: &mut App, ui: &mut egui::Ui, now: &NowPlaying) {
     let palette = app.palette;
     let width = ui.available_width();
-    let (row, _) = ui.allocate_exact_size(vec2(width, 72.0), Sense::hover());
+    // Spotify's play disc is a fifth of the row, its other buttons sized
+    // to match.
+    let play = (width * 0.21).clamp(66.0, 84.0);
+    let (row, _) = ui.allocate_exact_size(vec2(width, play + 12.0), Sense::hover());
     let cell = |index: usize, size: f32| {
         let step = (row.width() - size) / 4.0;
         let x = row.left() + size / 2.0 + step * index as f32;
@@ -988,9 +1009,9 @@ fn transport(app: &mut App, ui: &mut egui::Ui, now: &NowPlaying) {
     };
     if button_in(
         ui,
-        cell(0, 44.0),
+        cell(0, 48.0),
         Icon::Shuffle,
-        24.0,
+        30.0,
         shuffle_colour,
         &gettext(app.locale, "Shuffle"),
     )
@@ -1002,7 +1023,7 @@ fn transport(app: &mut App, ui: &mut egui::Ui, now: &NowPlaying) {
         ui,
         cell(1, 52.0),
         Icon::SkipBackFilled,
-        32.0,
+        36.0,
         Color32::WHITE,
         &gettext(app.locale, "Previous"),
     )
@@ -1010,14 +1031,14 @@ fn transport(app: &mut App, ui: &mut egui::Ui, now: &NowPlaying) {
     {
         app.actions.push(Action::Previous);
     }
-    let disc = Rect::from_center_size(row.center(), vec2(66.0, 66.0));
+    let disc = Rect::from_center_size(row.center(), vec2(play, play));
     let mut child = ui.new_child(UiBuilder::new().max_rect(disc).layout(
         egui::Layout::centered_and_justified(egui::Direction::LeftToRight),
     ));
     if now.loading || app.any_play_pending() {
         theme::circle_spinner(
             &mut child,
-            66.0,
+            play,
             Color32::WHITE,
             Color32::BLACK,
             &gettext(app.locale, "Loading…"),
@@ -1029,7 +1050,7 @@ fn transport(app: &mut App, ui: &mut egui::Ui, now: &NowPlaying) {
         } else {
             Icon::PlayFilled
         },
-        66.0,
+        play,
         Color32::WHITE,
         Color32::WHITE,
         Color32::BLACK,
@@ -1043,7 +1064,7 @@ fn transport(app: &mut App, ui: &mut egui::Ui, now: &NowPlaying) {
         ui,
         cell(3, 52.0),
         Icon::SkipForwardFilled,
-        32.0,
+        36.0,
         Color32::WHITE,
         &gettext(app.locale, "Next"),
     )
@@ -1058,9 +1079,9 @@ fn transport(app: &mut App, ui: &mut egui::Ui, now: &NowPlaying) {
     };
     if button_in(
         ui,
-        cell(4, 44.0),
+        cell(4, 48.0),
         icon,
-        24.0,
+        30.0,
         colour,
         &gettext(app.locale, "Repeat"),
     )
@@ -1734,6 +1755,25 @@ mod tests {
             "a tap on an artist's name did not play the song: {:?}",
             app.actions
         );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// The status bar takes the player's colour while it is open, as
+    /// Spotify's does, and the page's own once it closes.
+    #[cfg(feature = "demo")]
+    #[test]
+    fn the_status_bar_takes_the_players_colour() {
+        let (mut app, ctx, root) = demo_phone("phone-top-colour");
+        frame(&mut app, &ctx, Vec::new());
+        assert_eq!(top_colour(&ctx), Some(app.palette.window));
+        app.set_phone_player(true);
+        let now = app.now_playing().expect("the demo plays a song");
+        let colour = cover_colour(&mut app, &now);
+        frame(&mut app, &ctx, Vec::new());
+        assert_eq!(top_colour(&ctx), Some(colour));
+        app.set_phone_player(false);
+        frame(&mut app, &ctx, Vec::new());
+        assert_eq!(top_colour(&ctx), Some(app.palette.window));
         let _ = std::fs::remove_dir_all(root);
     }
 

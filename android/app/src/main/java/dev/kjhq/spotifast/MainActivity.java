@@ -9,6 +9,7 @@ import android.view.View;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
+import androidx.core.view.WindowInsetsControllerCompat;
 import com.google.androidgamesdk.GameActivity;
 
 /** Hosts the Rust app: GameActivity loads libspotifast.so (see the manifest). */
@@ -38,6 +39,25 @@ public class MainActivity extends GameActivity {
             if (current != null) {
                 current.moveTaskToBack(true);
             }
+        });
+    }
+
+    /**
+     * Colours the status bar as the top of the app's screen, as Spotify's
+     * player does with its cover's colour, with icons that stay readable.
+     */
+    public static void setStatusBarColour(int argb) {
+        MAIN.post(() -> {
+            if (current == null) {
+                return;
+            }
+            current.getWindow().setStatusBarColor(argb);
+            int red = (argb >> 16) & 0xff;
+            int green = (argb >> 8) & 0xff;
+            int blue = argb & 0xff;
+            boolean light = red * 299 + green * 587 + blue * 114 > 160_000;
+            new WindowInsetsControllerCompat(current.getWindow(), current.getWindow().getDecorView())
+                    .setAppearanceLightStatusBars(light);
         });
     }
 

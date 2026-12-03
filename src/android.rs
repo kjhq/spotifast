@@ -91,6 +91,7 @@ fn run(android: AndroidApp) -> eframe::Result<()> {
                 password: false,
                 reset: None,
                 touch_primed: false,
+                bar_colour: None,
             }))
         }),
     )
@@ -138,6 +139,28 @@ fn leave_to_background() {
     }
 }
 
+/// Colours the status bar as the top of the screen below it.
+fn set_status_bar_colour(colour: egui::Color32) {
+    use jni::{JavaVM, jni_sig, jni_str};
+    let [red, green, blue, _] = colour.to_array();
+    let argb = i32::from_be_bytes([0xff, red, green, blue]);
+    let result = JavaVM::singleton().and_then(|vm| {
+        vm.attach_current_thread(|env| {
+            let activity = env.load_class(jni_str!("dev.kjhq.spotifast.MainActivity"))?;
+            env.call_static_method(
+                &activity,
+                jni_str!("setStatusBarColour"),
+                jni_sig!((int) -> void),
+                &[jni::objects::JValue::Int(argb)],
+            )?;
+            Ok(())
+        })
+    });
+    if let Err(error) = result {
+        log::warn!("unable to colour the status bar: {error}");
+    }
+}
+
 /// The eframe adapter: the App's background work, then its frame.
 struct Phone {
     app: app::App,
@@ -153,6 +176,8 @@ struct Phone {
     reset: Option<crate::android_ime::PendingReset>,
     /// Whether egui has been told this screen is a touch screen.
     touch_primed: bool,
+    /// The status bar's colour as last set.
+    bar_colour: Option<egui::Color32>,
 }
 
 impl Phone {
@@ -248,6 +273,12 @@ impl eframe::App for Phone {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.app.frame_ui(ui);
+        if let Some(colour) = crate::ui::phone::top_colour(ui.ctx())
+            && self.bar_colour != Some(colour)
+        {
+            self.bar_colour = Some(colour);
+            set_status_bar_colour(colour);
+        }
         // Read after the fields are drawn: the next frame sets the keyboard
         // up for the field that has focus.
         self.password = ui.ctx().output(|output| {
