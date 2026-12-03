@@ -144,7 +144,13 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
     set_top_colour(ui.ctx(), app.palette.window);
     ui.ctx()
         .data_mut(|data| data.insert_temp(dimmed_id(), false));
-    let typing = ui.ctx().text_edit_focused();
+    // On Android only while the keyboard is up: with a hardware keyboard
+    // the tabs stay, and a tap meant for them never lands on the page.
+    let keyboard = ui.ctx().data(|data| {
+        data.get_temp::<bool>(Id::new(super::KEYBOARD_SHOWN_ID))
+            .unwrap_or(true)
+    });
+    let typing = ui.ctx().text_edit_focused() && keyboard;
     ui.ctx()
         .data_mut(|data| data.insert_temp(typing_id(), typing));
     let now = app.now_playing();
@@ -4005,6 +4011,12 @@ mod tests {
         ctx.memory_mut(|memory| memory.surrender_focus(Id::new("global-search")));
         frame(&mut app, &ctx, Vec::new());
         assert!(bars(&mut app), "the bars did not come back");
+        // A hardware keyboard: the field has focus, Android shows none.
+        let shown = Id::new(super::super::KEYBOARD_SHOWN_ID);
+        ctx.data_mut(|data| data.insert_temp(shown, false));
+        ctx.memory_mut(|memory| memory.request_focus(Id::new("global-search")));
+        frame(&mut app, &ctx, Vec::new());
+        assert!(bars(&mut app), "the bars hid with no keyboard on screen");
         let _ = std::fs::remove_dir_all(root);
     }
 

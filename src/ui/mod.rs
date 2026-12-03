@@ -536,6 +536,9 @@ pub(crate) const SEARCH_RECENTS_ID: &str = "phone-search-recents";
 /// clipboard is read over JNI rather than egui's own.
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 pub(crate) const PASTE_REQUEST_ID: &str = "android-paste-request";
+/// Whether Android's on-screen keyboard is up, as the activity last said.
+/// Absent off Android, where a focused field stands for it.
+pub(crate) const KEYBOARD_SHOWN_ID: &str = "android-keyboard-shown";
 
 /// The page whose cover hero was drawn last and its name, for the phone's
 /// bar.

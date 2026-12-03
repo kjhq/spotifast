@@ -279,11 +279,14 @@ impl Phone {
     /// Ends typing once the keyboard that showed for a field is put away,
     /// as Spotify does, so the tab bar and mini player come back.
     fn follow_keyboard(&mut self, ctx: &egui::Context) {
+        let id = egui::Id::new(crate::ui::KEYBOARD_SHOWN_ID);
         if !ctx.text_edit_focused() {
             self.keyboard_seen = false;
+            ctx.data_mut(|data| data.insert_temp(id, false));
             return;
         }
         let shown = keyboard_shown();
+        ctx.data_mut(|data| data.insert_temp(id, shown));
         if shown {
             self.keyboard_seen = true;
         } else if self.keyboard_seen {
