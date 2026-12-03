@@ -2942,7 +2942,10 @@ mod tests {
                 _ => false,
             })
         };
-        assert!(!sticky(&frame(&mut app, &ctx, Vec::new())), "a bar before scrolling");
+        assert!(
+            !sticky(&frame(&mut app, &ctx, Vec::new())),
+            "a bar before scrolling"
+        );
         for _ in 0..4 {
             swipe(&mut app, &ctx, egui::pos2(200.0, 800.0), 600.0);
             for _ in 0..20 {
@@ -2959,7 +2962,11 @@ mod tests {
         assert!(
             app.actions.iter().any(|action| matches!(
                 action,
-                Action::PlayFromRow { context: crate::model::RowContext::Queue, index: 0, .. }
+                Action::PlayFromRow {
+                    context: crate::model::RowContext::Queue,
+                    index: 0,
+                    ..
+                }
             )),
             "the next song did not play from the queue: {:?}",
             app.actions
@@ -2972,6 +2979,79 @@ mod tests {
         assert!(
             !sticky(&frame(&mut app, &ctx, Vec::new())),
             "a tap on the bar did not go back up"
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// A new playlist is named on a screen of its own, as in Spotify's
+    /// phone app: the question, the name large, then Create, which makes
+    /// the playlist with the typed name; an empty name makes none.
+    #[cfg(feature = "demo")]
+    #[test]
+    fn a_new_playlist_is_named_on_its_own_screen() {
+        let (mut app, ctx, root) = demo_phone("phone-create-playlist");
+        app.dialog = Some(crate::model::Dialog::CreatePlaylist {
+            name: String::new(),
+            public: false,
+            add_uris: Vec::new(),
+        });
+        let run = |app: &mut App, events: Vec<egui::Event>| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(412.0, 880.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    show(app, ui);
+                    super::super::dialogs::show(app, ui.ctx());
+                },
+            );
+            output.textures_delta.clear();
+            output
+        };
+        for _ in 0..3 {
+            run(&mut app, Vec::new());
+        }
+        let output = run(&mut app, Vec::new());
+        let shown = text_positions(&output);
+        assert!(shown.contains_key("Give your playlist a name"), "{shown:?}");
+        // The button, not the tab of the same name under the screen.
+        let create = output
+            .shapes
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) if text.galley.text() == "Create" && text.pos.y < 700.0 => {
+                    Some(text.pos)
+                }
+                _ => None,
+            })
+            .expect("no Create button");
+        let press = |at: egui::Pos2, pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let tap_at = |app: &mut App, at: egui::Pos2| {
+            run(app, vec![egui::Event::PointerMoved(at), press(at, true)]);
+            run(app, vec![press(at, false)]);
+        };
+        tap_at(&mut app, create + vec2(4.0, 6.0));
+        assert!(
+            !app.actions
+                .iter()
+                .any(|action| matches!(action, Action::CreatePlaylist { .. })),
+            "a playlist with no name"
+        );
+        run(&mut app, vec![egui::Event::Text("Road songs".into())]);
+        tap_at(&mut app, create + vec2(4.0, 6.0));
+        assert!(
+            app.actions.iter().any(
+                |action| matches!(action, Action::CreatePlaylist { name, .. } if name == "Road songs")
+            ),
+            "no playlist made: {:?}",
+            app.actions
         );
         let _ = std::fs::remove_dir_all(root);
     }
