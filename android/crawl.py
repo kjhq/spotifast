@@ -29,7 +29,9 @@ Start the app on demo data first, so no Spotify sign-in is needed:
     adb -s emulator-5554 shell run-as dev.kjhq.spotifast touch files/demo
     uv run android/crawl.py --out ~/.cache/spotifast-dev/crawl
 
-It refuses a serial that is not an emulator unless `--allow-device`.
+It refuses a serial that is not an emulator unless `--allow-device`, and an
+app without the demo marker unless `--allow-live`. Every agent-device command
+gets `--serial`, so input and screenshots go to the device adb checks.
 """
 
 from __future__ import annotations
@@ -74,8 +76,14 @@ class Crawl:
     # Device ---------------------------------------------------------------
 
     def ad(self, *args: str, check: bool = True) -> str:
+        # Bound to the serial adb reads, so taps, shots, logs and keyboard
+        # all address one device.
         run = subprocess.run(
-            [self.agent_device, *args], check=False, capture_output=True, text=True, timeout=120
+            [self.agent_device, "--serial", self.serial, *args],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=120,
         )
         if check and run.returncode != 0:
             raise RuntimeError(f"agent-device {' '.join(args)}: {run.stderr or run.stdout}")
@@ -461,12 +469,30 @@ CONTENT_TOP = 0.14
 CONTENT_BOTTOM = 0.83
 
 
+def demo_marked(serial: str) -> bool:
+    """Whether the app on `serial` starts on demo data (its `files/demo`
+    marker), so the crawl touches no Spotify account."""
+    run = subprocess.run(
+        ["adb", "-s", serial, "shell", "run-as", PACKAGE, "sh", "-c", "test -e files/demo && echo demo"],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    return run.stdout.strip() == "demo"
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--agent-device", default=os.environ.get("AGENT_DEVICE"))
     parser.add_argument("--serial", default="emulator-5554")
     parser.add_argument("--out", type=Path, default=Path.home() / ".cache/spotifast-dev/crawl")
     parser.add_argument("--allow-device", action="store_true", help="crawl a real phone too")
+    parser.add_argument(
+        "--allow-live",
+        action="store_true",
+        help="crawl without the demo marker, on a signed-in Spotify account",
+    )
     parser.add_argument(
         "--checks",
         default="colours,vertical,sideways,taps,background",
@@ -480,6 +506,12 @@ def main() -> int:
         parser.error("give --agent-device or set AGENT_DEVICE (T3's device_open prints it)")
     if not args.serial.startswith("emulator-") and not args.allow_device:
         parser.error(f"{args.serial} is not an emulator; pass --allow-device to crawl it")
+    if not args.allow_live and not demo_marked(args.serial):
+        parser.error(
+            f"{PACKAGE} on {args.serial} has no demo marker, so the crawl would play and record a real "
+            f"account; run `adb -s {args.serial} shell run-as {PACKAGE} touch files/demo` and restart "
+            "the app, or pass --allow-live"
+        )
     run_out = args.out / time.strftime("%Y%m%d-%H%M%S")
     run_out.mkdir(parents=True)
     crawl = Crawl(args.agent_device, args.serial, run_out)

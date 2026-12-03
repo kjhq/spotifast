@@ -862,6 +862,9 @@ pub struct App {
     optimistic_playing: Option<(bool, Instant)>,
     /// Track shown immediately after a play or skip, until playback reports.
     intent_track: Option<TrackIntent>,
+    /// When the demo's speaker last took up a play request, so each request
+    /// starts its song once, even the song already playing.
+    demo_heard_intent: Option<Instant>,
     /// The row the current song was started from, while it still plays.
     played_row: Option<PlayedRow>,
     /// The songs found in the local files folder, as the `spotify:local:`
@@ -1596,6 +1599,7 @@ impl App {
             pending_local_position: None,
             optimistic_playing: None,
             intent_track: None,
+            demo_heard_intent: None,
             played_row: None,
             local_files: None,
             shuffle_wanted: session.shuffle_on,
@@ -2192,15 +2196,18 @@ impl App {
     /// to the next song at the end of one. Without it the demo's player
     /// went back to the old song after a tap and stopped after a minute.
     fn demo_speaker(&mut self) {
+        // Each request once: starting a list on the song already playing
+        // starts it from the top, and later ticks leave its time alone.
         let asked = self
             .intent_track
             .as_ref()
-            .map(|intent| (intent.uri.clone(), intent.position_ms));
+            .filter(|intent| self.demo_heard_intent != Some(intent.at))
+            .map(|intent| (intent.uri.clone(), intent.position_ms, intent.at));
         let playing = self.optimistic_playing.map(|(playing, _)| playing);
         let seek = self
             .pending_remote_position
             .filter(|(_, at)| at.elapsed() < OPTIMISTIC_HOLD);
-        let asked_track = asked.as_ref().and_then(|(uri, _)| {
+        let asked_track = asked.as_ref().and_then(|(uri, _, _)| {
             crate::util::uri_id(uri).and_then(|id| self.track_cache.get(id).cloned())
         });
         let Some(remote) = self.remote.as_mut() else {
@@ -2216,9 +2223,8 @@ impl App {
             }
             remote.received_at = Instant::now();
         }
-        if let (Some((uri, position_ms)), Some(track)) = (asked, asked_track)
-            && state.item.as_ref().map(PlayableItem::uri) != Some(uri.as_str())
-        {
+        if let (Some((_, position_ms, at)), Some(track)) = (asked, asked_track) {
+            self.demo_heard_intent = Some(at);
             state.item = Some(PlayableItem::Track(track));
             state.progress_ms = Some(position_ms);
             state.is_playing = true;
@@ -4963,7 +4969,7 @@ impl App {
     /// The phone's lyrics card is on screen: asks for this song's words
     /// unless they are here, on the way, or a failure is waiting to retry.
     fn lyrics_card_shown(&mut self) {
-        // From now until Now Playing closes, a new song's words follow it.
+        // While the card stays in view, a new song's words follow it.
         self.phone_lyrics_asked = true;
         let Some(now) = self.now_playing() else {
             return;
@@ -11949,11 +11955,20 @@ impl App {
                 before,
                 started,
             } => match &live {
-                Some(now) if now.uri == *uri => Duration::from_millis(u64::from(
-                    now.duration_ms
-                        .saturating_sub(now.position_ms)
-                        .saturating_sub(300),
-                )),
+                Some(now) if now.uri == *uri => {
+                    let left = Duration::from_millis(u64::from(
+                        now.duration_ms
+                            .saturating_sub(now.position_ms)
+                            .saturating_sub(300),
+                    ));
+                    // Paused in its last moments, the song has not ended:
+                    // the timer waits for it to be resumed.
+                    if left.is_zero() && !now.playing && now.position_ms < now.duration_ms {
+                        SLEEP_PENDING_POLL
+                    } else {
+                        left
+                    }
+                }
                 // The song is still to start: look again shortly.
                 Some(now) if !started && before.as_ref() == Some(&now.uri) => SLEEP_PENDING_POLL,
                 None if !started => SLEEP_PENDING_POLL,
@@ -17161,6 +17176,34 @@ mod tests {
         let now = app.now_playing().expect("playing");
         assert!(now.playing);
         assert!(now.position_ms < 10_000, "{}", now.position_ms);
+
+        // Starting the song that already plays, as a list starting on it
+        // does, starts it from the top, once.
+        let playing = now.uri.clone();
+        app.remote.as_mut().unwrap().state.progress_ms = Some(83_000);
+        app.remote.as_mut().unwrap().received_at = Instant::now();
+        app.apply(
+            Action::PlayUris {
+                uris: vec![playing.clone()],
+                index: 0,
+            },
+            &ctx,
+        );
+        draw(&ctx, &mut app);
+        let state = &app.remote.as_ref().unwrap().state;
+        assert_eq!(
+            state.item.as_ref().map(PlayableItem::uri),
+            Some(playing.as_str())
+        );
+        assert!(
+            state.progress_ms.is_some_and(|at| at < 5_000),
+            "the same song kept its old place: {:?}",
+            state.progress_ms
+        );
+        // Later ticks leave its time alone.
+        app.remote.as_mut().unwrap().state.progress_ms = Some(40_000);
+        draw(&ctx, &mut app);
+        assert_eq!(app.remote.as_ref().unwrap().state.progress_ms, Some(40_000));
     }
 
     #[test]

@@ -2265,30 +2265,10 @@ fn row_swipe(ui: &Ui, rect: Rect, id: egui::Id) -> RowSwipe {
         return RowSwipe::None;
     }
     // Where the finger lifted, which can be short of the last frame's
-    // slide; a cancelled touch queues nothing.
-    let (lifted, cancelled) = ui.input(|input| {
-        let mut lifted = None;
-        let mut cancelled = false;
-        for event in &input.events {
-            match event {
-                egui::Event::PointerButton {
-                    pos,
-                    button: egui::PointerButton::Primary,
-                    pressed: false,
-                    ..
-                } => lifted = Some(pos.x),
-                egui::Event::Touch {
-                    phase: egui::TouchPhase::Cancel,
-                    ..
-                } => cancelled = true,
-                _ => {}
-            }
-        }
-        (lifted, cancelled)
-    });
-    // No lift in this frame: the row stopped drawing while the finger was
-    // down (a page change, a sheet), and an old slide queues nothing.
-    let Some(lifted) = lifted.filter(|_| !cancelled) else {
+    // slide; a cancelled touch queues nothing. No lift in this frame: the
+    // row stopped drawing while the finger was down (a page change, a
+    // sheet), and an old slide queues nothing.
+    let Some(lifted) = super::touch::lifted_at(ui.ctx()).map(|pos| pos.x) else {
         return RowSwipe::None;
     };
     let slide = (lifted - start).clamp(0.0, rect.width() * 0.6);

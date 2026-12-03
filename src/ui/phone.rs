@@ -584,13 +584,20 @@ fn mini_player(app: &mut App, ui: &mut egui::Ui, now: &NowPlaying, card: Rect) {
         } else {
             0.0
         };
-        ui.ctx().data_mut(|data| data.insert_temp(slide_id, drag));
+        // Where the drag began, to judge it where the finger lifts.
+        if let Some(origin) = ui.input(|input| input.pointer.press_origin()) {
+            ui.ctx().data_mut(|data| data.insert_temp(slide_id, origin));
+        }
         slide = sideways.clamp(-card.width() * 0.5, card.width() * 0.5);
     }
     if open.drag_stopped() {
-        let drag = ui
+        let origin = ui
             .ctx()
-            .data_mut(|data| data.remove_temp::<egui::Vec2>(slide_id))
+            .data_mut(|data| data.remove_temp::<egui::Pos2>(slide_id));
+        // Let go back where it began, or cancelled, it does nothing.
+        let drag = origin
+            .zip(super::touch::lifted_at(ui.ctx()))
+            .map(|(origin, lifted)| lifted - origin)
             .unwrap_or_default();
         if drag.x.abs() > MINI_SWIPE && drag.x.abs() > drag.y.abs() {
             app.actions.push(if drag.x < 0.0 {
@@ -1164,17 +1171,20 @@ const STICKY_BAR_HEIGHT: f32 = 64.0;
 /// in points a second.
 const COVER_FLICK: f32 = 600.0;
 
+/// How far a flick must have taken the cover, in points, so a finger let
+/// go where it started changes nothing.
+const COVER_FLICK_MIN: f32 = 12.0;
+
 /// A sideways swipe on the player's cover changes the song, as in
 /// Spotify: the cover follows the finger, and let go a quarter of the way
 /// across, or flicked, it goes to the next song or the one before. Returns
 /// how far the cover has moved. An up-and-down swipe scrolls the player.
 fn cover_swipe(app: &mut App, ui: &egui::Ui, art: Rect) -> f32 {
     let id = Id::new("phone-player-cover-slide");
-    let (origin, at, released, down, flick) = ui.input(|input| {
+    let (origin, at, down, flick) = ui.input(|input| {
         (
             input.pointer.press_origin(),
             input.pointer.latest_pos(),
-            input.pointer.any_released(),
             input.pointer.primary_down(),
             input.pointer.velocity().x,
         )
@@ -1192,15 +1202,21 @@ fn cover_swipe(app: &mut App, ui: &egui::Ui, art: Rect) -> f32 {
         && let (Some(origin), Some(at)) = (origin, at)
     {
         let slide = (at.x - origin.x).clamp(-art.width(), art.width());
-        ui.ctx().data_mut(|data| data.insert_temp(id, slide));
+        ui.ctx()
+            .data_mut(|data| data.insert_temp(id, (origin.x, slide)));
         return slide;
     }
-    let Some(slide) = ui.ctx().data_mut(|data| data.remove_temp::<f32>(id)) else {
+    let Some((start, _)) = ui.ctx().data_mut(|data| data.remove_temp::<(f32, f32)>(id)) else {
         return 0.0;
     };
-    if released {
+    // Judged where the finger lifted: let go back at the start, the song
+    // stays, however far the cover went on the way.
+    if let Some(lifted) = super::touch::lifted_at(ui.ctx()) {
+        let slide = lifted.x - start;
         let far = slide.abs() > art.width() * 0.25;
-        let flicked = flick.abs() > COVER_FLICK && flick.signum() == slide.signum();
+        let flicked = flick.abs() > COVER_FLICK
+            && slide.abs() > COVER_FLICK_MIN
+            && flick.signum() == slide.signum();
         if far || flicked {
             app.actions.push(if slide < 0.0 {
                 Action::Next
@@ -2033,8 +2049,11 @@ fn lyrics_card(app: &mut App, ui: &mut egui::Ui, colour: Color32) {
     // The words are asked for only once a few lines of the card are in
     // view, not its top peeking under the controls on a tall screen, so
     // opening Now Playing tells LRCLIB nothing about the song.
+    // Scrolled away again, the next song's words wait until it is back.
     if card.inner.intersect(ui.clip_rect()).height() >= 120.0 {
         app.actions.push(Action::LyricsCardShown);
+    } else {
+        app.phone_lyrics_asked = false;
     }
 }
 
@@ -2580,6 +2599,19 @@ mod tests {
                 assert!(skips <= 1, "one swipe, two skips: {:?}", app.actions);
             }
         }
+        // Taken back to where it began before lifting: nothing happens,
+        // however far it went on the way.
+        app.actions.clear();
+        drag_lifting(&mut app, &ctx, from, vec2(-140.0, 6.0), vec2(0.0, 0.0));
+        frame(&mut app, &ctx, Vec::new());
+        assert!(
+            !app.actions.iter().any(|a| matches!(
+                a,
+                Action::Next | Action::Previous | Action::SetPhonePlayer(_)
+            )),
+            "a swipe let go where it began did something: {:?}",
+            app.actions
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -3595,6 +3627,34 @@ mod tests {
         assert!(app.sleep_timer.is_some(), "the timer ended before its song");
         app.local.track = saved;
         app.remote = saved_remote;
+        app.sleep_timer = None;
+        app.apply(Action::TogglePlay, &ctx);
+        assert!(app.believed_playing());
+
+        // Paused in its song's last moments, the end-of-song timer waits
+        // for the song to be resumed instead of ending unseen.
+        let uri = app.now_playing().expect("a song").uri;
+        app.apply(Action::TogglePlay, &ctx);
+        app.background_frame(&ctx);
+        assert!(!app.believed_playing());
+        let remote = app.remote.as_mut().expect("the demo speaker");
+        let duration = remote
+            .state
+            .item
+            .as_ref()
+            .map_or(0, crate::api::models::PlayableItem::duration_ms);
+        remote.state.progress_ms = Some(duration - 200);
+        remote.received_at = std::time::Instant::now();
+        app.sleep_timer = Some(SleepDeadline::EndOf {
+            uri,
+            before: None,
+            started: true,
+        });
+        app.background_frame(&ctx);
+        assert!(
+            app.sleep_timer.is_some(),
+            "a pause near the end ended the timer"
+        );
         app.sleep_timer = None;
         app.apply(Action::TogglePlay, &ctx);
         assert!(app.believed_playing());
@@ -5598,6 +5658,18 @@ mod tests {
                 frame(&mut app, &ctx, Vec::new());
             }
         }
+        // Taken back to the start before lifting, fast: the song stays.
+        app.set_phone_player(true);
+        app.actions.clear();
+        drag_lifting(&mut app, &ctx, from, vec2(-160.0, 8.0), vec2(0.0, 0.0));
+        frame(&mut app, &ctx, Vec::new());
+        assert!(
+            !app.actions
+                .iter()
+                .any(|a| matches!(a, Action::Next | Action::Previous)),
+            "a cover let go where it began changed the song: {:?}",
+            app.actions
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -6614,6 +6686,9 @@ mod tests {
             !seen.iter().any(|text| words.contains(text)),
             "another song's words: {seen:?}"
         );
+        // Back under the fold, later songs are not looked up.
+        let _ = drawn(&mut app, &ctx);
+        assert!(!app.phone_lyrics_asked, "the card left view and still asks");
         let _ = std::fs::remove_dir_all(root);
     }
 

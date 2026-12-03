@@ -68,6 +68,32 @@ pub fn prime(raw_input: &mut egui::RawInput, primed: &mut bool) {
     );
 }
 
+/// Where the primary pointer lifted in this frame, or `None` with no lift
+/// or a cancelled touch. Swipes decide from this point, not from the last
+/// frame's position, which can be short of or past where the finger left.
+pub fn lifted_at(ctx: &Context) -> Option<Pos2> {
+    ctx.input(|input| {
+        let mut lifted = None;
+        let mut cancelled = false;
+        for event in &input.events {
+            match event {
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    ..
+                } => lifted = Some(*pos),
+                egui::Event::Touch {
+                    phase: egui::TouchPhase::Cancel,
+                    ..
+                } => cancelled = true,
+                _ => {}
+            }
+        }
+        lifted.filter(|_| !cancelled)
+    })
+}
+
 /// How long a finger rests before it counts as a long press, in seconds:
 /// Android's own 400 to 500 ms, not egui's 0.8 s, which felt like a tap
 /// that never came.
