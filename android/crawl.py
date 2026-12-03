@@ -16,7 +16,10 @@ tab it:
 - taps a grid of points, checks the screen answered, presses back and
   checks it came back to the tab (flagged when the selected tab changed);
 - after every step, checks the app is still running and its log has no
-  panic, crash or page laid out wider than the screen.
+  panic, crash or page laid out wider than the screen;
+- with the app hidden behind the home screen, presses Next and Pause in the
+  notification shade's player and checks the app's media session answered
+  at once (a hidden app once ran none of its logic until it was reopened).
 
 It writes `report.md`, every screenshot and a contact sheet to `--out`.
 Exit code 1 when anything was flagged.
@@ -147,6 +150,77 @@ class Crawl:
         # and makes every check read it instead of the app.
         self.adb("shell", "cmd", "statusbar", "collapse")
         self.settle(2.5)
+
+    def session(self) -> tuple[str, str]:
+        """The app's media session as Android holds it: state and song."""
+        dump = self.adb("shell", "dumpsys", "media_session").splitlines()
+        state = song = ""
+        for index, line in enumerate(dump):
+            if line.strip() == f"package={PACKAGE}":
+                for detail in dump[index : index + 14]:
+                    if "state=PlaybackState {state=" in detail:
+                        state = detail.split("state=PlaybackState {state=", 1)[1].split("(", 1)[0]
+                    if "description=" in detail:
+                        song = detail.split("description=", 1)[1].split(",", 1)[0]
+                break
+        return state, song
+
+    def shade_button(self, identifier: str) -> bool:
+        """Presses a button in the open notification shade by its id."""
+        import json
+
+        snapshot = json.loads(self.ad("snapshot", "-i", "--json", check=False) or "{}")
+        nodes = snapshot.get("data", {}).get("nodes", [])
+        node = next((n for n in nodes if n.get("identifier") == identifier), None)
+        if not node:
+            return False
+        rect = node["rect"]
+        # The press leaves the app, which agent-device reports as an error.
+        self.ad("press", str(rect["x"] + rect["width"] // 2), str(rect["y"] + rect["height"] // 2), check=False)
+        return True
+
+    def check_background(self) -> None:
+        """The notification's buttons work while the app is hidden."""
+        name = "Hidden app"
+        state, song = self.session()
+        if state != "PLAYING":
+            self.notes.append(f"{name}: skipped, nothing playing (session {state or 'missing'}).")
+            return
+        self.ad("home")
+        self.settle(2)
+        self.adb("shell", "cmd", "statusbar", "expand-notifications")
+        self.settle(1.5)
+        try:
+            if not self.shade_button("com.android.systemui:id/actionNext"):
+                self.flags.append(f"**{name}**: no player in the notification shade.")
+                return
+            self.settle(2.5)
+            self.shot("hidden-next")
+            after = self.session()
+            if after[1] == song:
+                self.flags.append(
+                    f"**{name}**: Next in the notification did nothing while the app was hidden "
+                    f"(still {song!r}, {after[0]})."
+                )
+            else:
+                self.notes.append(f"{name}: Next moved {song!r} to {after[1]!r} at once.")
+            self.shade_button("com.android.systemui:id/actionPlayPause")
+            self.settle(2)
+            paused = self.session()
+            if paused[0] != "PAUSED":
+                self.flags.append(
+                    f"**{name}**: Pause in the notification did nothing while the app was hidden ({paused[0]})."
+                )
+            else:
+                self.notes.append(f"{name}: Pause took at once.")
+            # Leave it playing, as the other checks found it.
+            self.shade_button("com.android.systemui:id/actionPlayPause")
+            self.settle(1.5)
+        finally:
+            self.adb("shell", "cmd", "statusbar", "collapse")
+            self.ad("open", PACKAGE)
+            self.settle(2)
+        self.healthy(name)
 
     # Comparing ---------------------------------------------------------------
 
@@ -384,8 +458,8 @@ def main() -> int:
     parser.add_argument("--allow-device", action="store_true", help="crawl a real phone too")
     parser.add_argument(
         "--checks",
-        default="colours,vertical,sideways,taps",
-        help="comma list: colours,vertical,sideways,taps"
+        default="colours,vertical,sideways,taps,background",
+        help="comma list: colours,vertical,sideways,taps,background"
     )
     parser.add_argument("--tabs", default=",".join(TABS), help="comma list of " + ",".join(TABS))
     parser.add_argument("--monkey", type=int, default=0, help="random events after the checks")
@@ -428,6 +502,8 @@ def crawl_all(crawl: Crawl, args: argparse.Namespace) -> int:
             crawl.check_sideways(name, x)
         if "taps" in checks:
             crawl.check_taps(name, x)
+    if "background" in checks:
+        crawl.check_background()
     if args.monkey:
         crawl.monkey(args.monkey, args.seed)
     path = crawl.report()
