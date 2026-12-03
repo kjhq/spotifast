@@ -164,6 +164,12 @@ class Crawl:
     # Checks ----------------------------------------------------------------
 
     def tab(self, name: str, x: float) -> Image.Image:
+        # A second tap on the lit tab does that tab's own thing (Search
+        # opens its recent searches, as Spotify's does), so come from
+        # another tab first.
+        if x != TABS["Home"]:
+            self.tap(TABS["Home"], TAB_Y)
+            self.settle(0.5)
         self.tap(x, TAB_Y)
         self.settle(0.8)
         # Back to the top of the tab's page.
@@ -392,6 +398,17 @@ def main() -> int:
     run_out = args.out / time.strftime("%Y%m%d-%H%M%S")
     run_out.mkdir(parents=True)
     crawl = Crawl(args.agent_device, args.serial, run_out)
+    # The device tool swaps in its own invisible keyboard; put the user's
+    # back afterwards, or the next look at a text field shows no keyboard.
+    keyboard = crawl.adb("shell", "settings", "get", "secure", "default_input_method").strip()
+    try:
+        return crawl_all(crawl, args)
+    finally:
+        if keyboard and keyboard != "null":
+            crawl.adb("shell", "ime", "set", keyboard)
+
+
+def crawl_all(crawl: Crawl, args: argparse.Namespace) -> int:
     crawl.adb("logcat", "-c")
     crawl.relaunch()
     crawl.shot("launch")  # also learns the screen size

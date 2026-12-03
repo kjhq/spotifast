@@ -647,7 +647,12 @@ fn artist_actions(app: &mut App, ui: &mut egui::Ui, artist: &Artist) {
             follow_button(app, ui, artist);
             artist_more(app, ui, artist);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                artist_play(app, ui, artist);
+                ui.spacing_mut().item_spacing.x = 18.0;
+                // The photo runs under the top bar, so the bar's foot is
+                // one bar below the page's top.
+                let bar_foot = ui.clip_rect().top() + super::phone::TOP_BAR_HEIGHT;
+                super::collection::pinned_play(ui, bar_foot, |ui| artist_play(app, ui, artist));
+                artist_shuffle(app, ui);
             });
         } else {
             artist_play(app, ui, artist);
@@ -658,9 +663,34 @@ fn artist_actions(app: &mut App, ui: &mut egui::Ui, artist: &Artist) {
     ui.add_space(20.0);
 }
 
+/// Shuffle, green while on, beside the phone's play button.
+fn artist_shuffle(app: &mut App, ui: &mut egui::Ui) {
+    let palette = app.palette;
+    let shuffle = app.playing_context_shuffle();
+    let (colour, hover, label) = if shuffle {
+        (
+            palette.accent,
+            palette.accent_hover,
+            gettext(app.locale, "Shuffle off"),
+        )
+    } else {
+        (
+            palette.secondary,
+            palette.text,
+            gettext(app.locale, "Shuffle"),
+        )
+    };
+    if theme::icon_button(ui, Icon::Shuffle, 26.0, colour, hover, &label).clicked() {
+        app.actions.push(Action::SetShuffle(!shuffle));
+    }
+}
+
 fn artist_play(app: &mut App, ui: &mut egui::Ui, artist: &Artist) {
     let palette = app.palette;
     let locale = app.locale;
+    // While this artist plays the button pauses, and resumes it after.
+    let context_here = app.playing_context_uri().as_deref() == Some(artist.uri.as_str());
+    let playing_here = context_here && app.believed_playing();
     if app.play_pending(&artist.uri) {
         theme::circle_spinner(
             ui,
@@ -671,15 +701,27 @@ fn artist_play(app: &mut App, ui: &mut egui::Ui, artist: &Artist) {
         );
     } else if theme::circle_button(
         ui,
-        Icon::PlayFilled,
+        if playing_here {
+            Icon::PauseFilled
+        } else {
+            Icon::PlayFilled
+        },
         56.0,
         palette.accent,
         palette.accent_hover,
         palette.on_accent,
-        &gettext(locale, "Play"),
+        &if playing_here {
+            gettext(locale, "Pause")
+        } else {
+            gettext(locale, "Play")
+        },
     )
     .clicked()
     {
+        if context_here {
+            app.actions.push(Action::TogglePlay);
+            return;
+        }
         app.actions.push(Action::PlayContext {
             uri: artist.uri.clone(),
             offset_uri: None,

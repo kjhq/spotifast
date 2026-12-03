@@ -3117,6 +3117,84 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    /// Spotify's artist page, like its playlists: shuffle beside the big
+    /// button, Pause while this artist plays (a tap pauses, not restarts),
+    /// and the button stays astride the bar's foot once scrolled.
+    #[cfg(feature = "demo")]
+    #[test]
+    fn an_artist_page_has_shuffle_pause_and_a_pinned_play_button() {
+        let (mut app, ctx, root) = demo_phone("phone-artist-play");
+        ctx.enable_accesskit();
+        app.open(Page::Artist("art0".into()));
+        for action in std::mem::take(&mut app.actions) {
+            app.apply(action, &ctx);
+        }
+        if let Some(remote) = app.remote.as_mut() {
+            remote.state.context = Some(crate::api::models::Context {
+                uri: "spotify:artist:art0".into(),
+                kind: "artist".into(),
+            });
+        }
+        for _ in 0..3 {
+            frame(&mut app, &ctx, Vec::new());
+        }
+        // The big button's label and place, and whether Shuffle is drawn.
+        let look = |app: &mut App| {
+            let output = frame(app, &ctx, Vec::new());
+            let tree = output.platform_output.accesskit_update.expect("a tree");
+            let mut big = None;
+            let mut shuffle = false;
+            for (_, node) in &tree.nodes {
+                let Some(label) = node.label() else { continue };
+                if label.starts_with("Shuffle") {
+                    shuffle = true;
+                }
+                if let Some(b) = node.bounds()
+                    && (label == "Play" || label == "Pause")
+                    && b.x1 - b.x0 > 50.0
+                {
+                    big = Some((
+                        label.to_string(),
+                        Rect::from_min_max(
+                            pos2(b.x0 as f32, b.y0 as f32),
+                            pos2(b.x1 as f32, b.y1 as f32),
+                        ),
+                    ));
+                }
+            }
+            (big, shuffle)
+        };
+        let (big, shuffle) = look(&mut app);
+        let (label, before) = big.expect("no play button on the artist page");
+        assert!(shuffle, "no Shuffle beside the play button");
+        assert_eq!(label, "Pause", "the playing artist offers Play");
+        for _ in 0..3 {
+            swipe(&mut app, &ctx, pos2(206.0, 700.0), 500.0);
+        }
+        for _ in 0..3 {
+            frame(&mut app, &ctx, Vec::new());
+        }
+        let (big, _) = look(&mut app);
+        let (_, pinned) = big.expect("the play button scrolled away");
+        assert!(
+            (pinned.center().y - TOP_BAR_HEIGHT).abs() < 8.0,
+            "not at the bar's foot: {pinned:?} (was {before:?})"
+        );
+        app.actions.clear();
+        tap(&mut app, &ctx, pinned.center());
+        let plays: Vec<_> = app
+            .actions
+            .iter()
+            .filter(|action| matches!(action, Action::TogglePlay | Action::PlayContext { .. }))
+            .collect();
+        assert!(
+            matches!(plays.as_slice(), [Action::TogglePlay]),
+            "a tap on Pause restarted the artist: {:?}",
+            app.actions
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     /// "Add to playlist" opens Spotify's screen of its own on the phone:
     /// Cancel, the playlists to tick with Liked Songs first, and Done,
     /// which alone changes anything.

@@ -428,24 +428,12 @@ pub fn actions_row(
             more_button(app, ui, &actions);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 18.0;
-                // Spotify keeps the play button on screen: once its place
-                // scrolls under the top bar, it stays there, astride the
-                // bar's foot.
-                let place = ui.available_rect_before_wrap();
-                let side = 56.0;
-                let natural = egui::Rect::from_min_size(
-                    egui::pos2(place.right() - side, place.top()),
-                    egui::vec2(side, side),
-                );
+                // The page scrolls below the top bar.
                 let bar_foot = ui.clip_rect().top();
-                if natural.center().y < bar_foot && actions.play_uri.is_some() {
-                    ui.allocate_space(egui::vec2(side, side));
-                    egui::Area::new(egui::Id::new("phone-pinned-play"))
-                        .order(egui::Order::Middle)
-                        .fixed_pos(egui::pos2(natural.left(), bar_foot - side / 2.0))
-                        .show(ui.ctx(), |ui| play_button(app, ui, &actions, is_filtered));
-                } else {
-                    play_button(app, ui, &actions, is_filtered);
+                if actions.play_uri.is_some() {
+                    pinned_play(ui, bar_foot, |ui| {
+                        play_button(app, ui, &actions, is_filtered);
+                    });
                 }
                 shuffle_button(app, ui, &actions);
             });
@@ -479,6 +467,27 @@ pub fn actions_row(
 }
 
 /// The big play button of a page's actions row.
+/// Spotify keeps a page's big play button on screen: drawn at the right
+/// of a right-to-left row, and once its place scrolls above `bar_foot` (the
+/// top bar's lower edge) it stays there, astride the bar's foot.
+pub(crate) fn pinned_play(ui: &mut egui::Ui, bar_foot: f32, button: impl FnOnce(&mut egui::Ui)) {
+    let place = ui.available_rect_before_wrap();
+    let side = 56.0;
+    let natural = egui::Rect::from_min_size(
+        egui::pos2(place.right() - side, place.top()),
+        egui::vec2(side, side),
+    );
+    if natural.center().y < bar_foot {
+        ui.allocate_space(egui::vec2(side, side));
+        egui::Area::new(egui::Id::new("phone-pinned-play"))
+            .order(egui::Order::Middle)
+            .fixed_pos(egui::pos2(natural.left(), bar_foot - side / 2.0))
+            .show(ui.ctx(), button);
+    } else {
+        button(ui);
+    }
+}
+
 fn play_button(app: &mut App, ui: &mut egui::Ui, actions: &Actions<'_>, is_filtered: bool) {
     let palette = app.palette;
     let locale = app.locale;
