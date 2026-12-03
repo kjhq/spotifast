@@ -117,6 +117,14 @@ public class MainActivity extends GameActivity {
         return imeVisible;
     }
 
+    /** How far the on-screen keyboard reaches above the app's foot, in pixels. */
+    private static volatile int imeHeight;
+
+    /** How far the on-screen keyboard covers the app, in pixels; 0 when hidden. */
+    public static int keyboardHeight() {
+        return imeHeight;
+    }
+
     /** The clipboard's text, or null when it holds none. */
     public static String pasteText() {
         MainActivity activity = current;
@@ -167,15 +175,36 @@ public class MainActivity extends GameActivity {
         // egui has no safe-area margins there, so the surface is padded
         // clear of the bars and the on-screen keyboard instead.
         View content = findViewById(android.R.id.content);
+        // Android lays a 12% white focus highlight over a focused view once
+        // a key (a keyboard, a remote, a test's input) leaves touch mode;
+        // over the drawing surface it greyed the whole page. The app shows
+        // its own focus.
+        noFocusHighlight(getWindow().getDecorView());
+        // The keyboard is left out of the padding: resizing the surface as
+        // it came and went left the drawing at its old size, with the
+        // keyboard's place black. The app keeps its page above the
+        // keyboard itself (keyboardHeight).
         ViewCompat.setOnApplyWindowInsetsListener(content, (view, insets) -> {
             Insets bars = insets.getInsets(
                     WindowInsetsCompat.Type.systemBars()
-                            | WindowInsetsCompat.Type.displayCutout()
-                            | WindowInsetsCompat.Type.ime());
+                            | WindowInsetsCompat.Type.displayCutout());
             view.setPadding(bars.left, bars.top, bars.right, bars.bottom);
+            Insets ime = insets.getInsets(WindowInsetsCompat.Type.ime());
             imeVisible = insets.isVisible(WindowInsetsCompat.Type.ime());
+            imeHeight = imeVisible ? Math.max(0, ime.bottom - bars.bottom) : 0;
             return insets;
         });
+    }
+
+    /** Turns off Android's focus highlight on a view and all under it. */
+    private static void noFocusHighlight(View view) {
+        view.setDefaultFocusHighlightEnabled(false);
+        if (view instanceof android.view.ViewGroup) {
+            android.view.ViewGroup group = (android.view.ViewGroup) view;
+            for (int index = 0; index < group.getChildCount(); index++) {
+                noFocusHighlight(group.getChildAt(index));
+            }
+        }
     }
 
     @Override

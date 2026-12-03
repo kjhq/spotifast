@@ -9,6 +9,7 @@ use crate::theme;
 
 pub fn show(app: &mut App, ctx: &egui::Context) {
     let Some(dialog) = app.dialog.clone() else {
+        ctx.data_mut(|data| data.remove::<bool>(egui::Id::new(AUTOFOCUSED)));
         return;
     };
     if let Dialog::CoverArt { url, shown, title } = &dialog {
@@ -340,6 +341,28 @@ fn duplicate_message(
     message.replace("{playlist}", playlist_name)
 }
 
+/// Marks that the open dialog's field has taken focus once.
+const AUTOFOCUSED: &str = "dialog-autofocused";
+
+/// Whether a dialog's field should take focus now: whenever nothing has
+/// it on a desktop, but on a phone only once per dialog, so Back puts the
+/// keyboard away for good instead of the field grabbing it again.
+fn wants_focus(ui: &egui::Ui) -> bool {
+    if ui.memory(|memory| memory.focused().is_some()) {
+        return false;
+    }
+    if !super::phone::enabled() {
+        return true;
+    }
+    let id = egui::Id::new(AUTOFOCUSED);
+    let done = ui
+        .ctx()
+        .data(|data| data.get_temp::<bool>(id))
+        .unwrap_or(false);
+    ui.ctx().data_mut(|data| data.insert_temp(id, true));
+    !done
+}
+
 fn text_field(
     ui: &mut egui::Ui,
     palette: &theme::Palette,
@@ -368,7 +391,7 @@ fn text_field(
             )
         })
         .inner;
-    if focus && ui.memory(|memory| memory.focused().is_none()) {
+    if focus && wants_focus(ui) {
         response.request_focus();
     }
     response
@@ -541,7 +564,7 @@ fn phone_create_playlist(app: &mut App, ctx: &egui::Context) {
                     )
                 })
                 .inner;
-            if ui.memory(|memory| memory.focused().is_none()) {
+            if wants_focus(ui) {
                 if name.is_empty() {
                     name.clone_from(&suggested);
                     let id = egui::Id::new("playlist-name");

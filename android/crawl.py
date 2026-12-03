@@ -175,8 +175,17 @@ class Crawl:
     def check_colours(self, name: str, x_tab: float) -> None:
         """The page's commonest colour is the dark theme's #121212, as the
         status bar (set by Java, not drawn by egui) shows it. A see-through
-        surface once lifted every colour about 12% toward white."""
-        shot = self.tab(name, x_tab).convert("RGB")
+        surface once lifted every colour about 12% toward white, and so did
+        Android's focus highlight once a key press left touch mode, so the
+        page is looked at again after one."""
+        self.colour_matches(name, self.tab(name, x_tab))
+        # A key (keyboard, remote, D-pad) takes the phone out of touch mode.
+        self.adb("shell", "input", "keyevent", "KEYCODE_DPAD_DOWN")
+        self.settle(0.8)
+        self.colour_matches(f"{name} after a key press", self.shot(f"{name}-after-key"))
+
+    def colour_matches(self, name: str, shot: Image.Image) -> None:
+        shot = shot.convert("RGB")
         w, h = shot.size
         page = shot.crop((0, int(h * CONTENT_TOP), w, int(h * CONTENT_BOTTOM)))
         _, commonest = max(page.resize((w // 4, page.height // 4)).getcolors(1 << 20))
@@ -185,7 +194,7 @@ class Crawl:
         if off > 6:
             # Keep what the compositor held: a stuck splash fade or a
             # see-through surface show here.
-            dump = self.out / f"{name}-colour-layers.txt"
+            dump = self.out / f"{name.replace(' ', '-')}-colour-layers.txt"
             dump.write_text(
                 self.adb("shell", "dumpsys", "SurfaceFlinger")
                 + "\n\n"

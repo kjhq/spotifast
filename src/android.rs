@@ -93,6 +93,7 @@ fn run(android: AndroidApp) -> eframe::Result<()> {
                 reset: None,
                 touch_primed: false,
                 keyboard_seen: false,
+                keyboard_settle: 0,
                 font_read: None,
                 bar_colour: None,
                 navigation_colour: None,
@@ -259,6 +260,24 @@ fn keyboard_shown() -> bool {
     })
 }
 
+/// How far Android's on-screen keyboard covers the app, in pixels.
+fn keyboard_height() -> f32 {
+    use jni::{JavaVM, jni_sig, jni_str};
+    let result = JavaVM::singleton().and_then(|vm| {
+        vm.attach_current_thread(|env| -> jni::errors::Result<i32> {
+            let activity = env.load_class(jni_str!("dev.kjhq.spotifast.MainActivity"))?;
+            env.call_static_method(
+                &activity,
+                jni_str!("keyboardHeight"),
+                jni_sig!(() -> i32),
+                &[],
+            )?
+            .i()
+        })
+    });
+    result.map_or(0.0, |height| height.max(0) as f32)
+}
+
 /// Offers text to other apps through Android's share sheet.
 pub(crate) fn share(text: &str) {
     use jni::{JavaVM, jni_sig, jni_str};
@@ -298,6 +317,9 @@ struct Phone {
     /// Whether the keyboard has shown for the field being typed in, so its
     /// hiding (Back, or its own close key) can end the typing.
     keyboard_seen: bool,
+    /// Frames still to draw after the keyboard went, while the window
+    /// grows back into its place.
+    keyboard_settle: u8,
     /// When the system font size was last read; it changes in Settings
     /// while the app keeps running.
     font_read: Option<std::time::Instant>,
@@ -332,6 +354,16 @@ impl Phone {
         if !ctx.text_edit_focused() {
             self.keyboard_seen = false;
             ctx.data_mut(|data| data.insert_temp(id, false));
+            // The keyboard goes after the field lets go, and the window
+            // grows back as it does; nothing else draws a frame then, which
+            // left the keyboard's place black. Draw until it has gone.
+            if keyboard_shown() {
+                self.keyboard_settle = 4;
+                ctx.request_repaint_after(std::time::Duration::from_millis(50));
+            } else if self.keyboard_settle > 0 {
+                self.keyboard_settle -= 1;
+                ctx.request_repaint_after(std::time::Duration::from_millis(100));
+            }
             return;
         }
         let shown = keyboard_shown();
@@ -423,10 +455,21 @@ impl eframe::App for Phone {
     /// surface's alpha with what lies under the app, which lifted every
     /// colour about 12% toward white.
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        [0.0, 0.0, 0.0, 1.0]
+        // The page's own colour, as the keyboard slides away over it.
+        let mut colour = self.app.palette.window.to_normalized_gamma_f32();
+        colour[3] = 1.0;
+        colour
     }
 
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        // The page stops above the keyboard; the surface under it stays
+        // the whole screen (see MainActivity's insets).
+        let keyboard = keyboard_height() / ctx.pixels_per_point().max(0.1);
+        if keyboard > 0.0
+            && let Some(screen) = raw_input.screen_rect.as_mut()
+        {
+            screen.max.y = (screen.max.y - keyboard).max(screen.min.y + 100.0);
+        }
         crate::ui::touch::prime(raw_input, &mut self.touch_primed);
         self.follow_font_size(ctx);
         self.follow_keyboard(ctx);

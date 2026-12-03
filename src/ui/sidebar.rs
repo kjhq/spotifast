@@ -604,6 +604,9 @@ fn permute<T>(entries: &mut [T], order: &[usize]) {
     }
 }
 
+/// Temp data key: whether the library's search field is showing.
+pub const LIBRARY_SEARCH_SHOWN_ID: &str = "sidebar-show-search";
+
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
     let expanded_art = has_expanded_art(app);
@@ -1164,7 +1167,7 @@ fn contents(app: &mut App, ui: &mut egui::Ui, grid_art: Option<Rect>, phone: boo
         && ui
             .data(|data| data.get_temp::<bool>(all_id))
             .unwrap_or(true);
-    let show_search_id = egui::Id::new("sidebar-show-search");
+    let show_search_id = egui::Id::new(LIBRARY_SEARCH_SHOWN_ID);
     let mut show_search = ui
         .data(|data| data.get_temp::<bool>(show_search_id))
         .unwrap_or(false);

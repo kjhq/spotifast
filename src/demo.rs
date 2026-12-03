@@ -806,6 +806,15 @@ pub fn populate(app: &mut App) {
         shows: Some(page((0..4).map(show).collect())),
         episodes: Some(page((0..4).map(|index| episode(index, 1)).collect())),
     });
+    // What a new search looks through: everything the demo knows.
+    app.offline_catalogue = Some(SearchResults {
+        tracks: Some(page(tracks.clone())),
+        artists: Some(page((0..ARTISTS.len()).map(artist).collect())),
+        albums: Some(page((0..ALBUMS.len()).map(album).collect())),
+        playlists: Some(page(playlists.clone())),
+        shows: Some(page((0..4).map(show).collect())),
+        episodes: Some(page((0..4).map(|index| episode(index, 1)).collect())),
+    });
     app.settings.search_history = vec!["Khruangbin".into(), "ambient".into(), "Rework".into()];
     app.search.categories = Loadable::Loaded(
         [

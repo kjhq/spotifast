@@ -3039,6 +3039,70 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    /// A search typed in the demo was sent to a Spotify that never
+    /// answers, so it sat on "Loading..." for ever. It looks through the
+    /// sample catalogue instead: a name finds its song, a word nothing
+    /// has says so.
+    #[cfg(feature = "demo")]
+    #[test]
+    fn a_demo_search_finds_what_the_demo_holds() {
+        let (mut app, ctx, root) = demo_phone("phone-demo-search");
+        app.open(Page::Search);
+        let search = |app: &mut App, query: &str| {
+            app.search.query = query.into();
+            app.actions.push(Action::Search(query.into()));
+            // The whole app's frame, which carries out the search.
+            let whole = |app: &mut App| {
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(test_screen()),
+                        ..Default::default()
+                    },
+                    |ui| app.frame_ui(ui),
+                );
+                output.textures_delta.clear();
+                output
+            };
+            whole(app);
+            text_positions(&whole(app))
+        };
+        let song = app
+            .offline_catalogue
+            .as_ref()
+            .unwrap()
+            .tracks
+            .as_ref()
+            .unwrap()
+            .items[3]
+            .name
+            .clone();
+        let shown = search(&mut app, &song.to_uppercase());
+        let Loadable::Loaded(results) = &app.search.results else {
+            panic!("the search never finished");
+        };
+        assert!(
+            results
+                .tracks
+                .as_ref()
+                .is_some_and(|page| page.items.iter().any(|track| track.name == song)),
+            "{song} not found"
+        );
+        assert!(
+            shown.contains_key(song.as_str()),
+            "{song} not shown: {shown:?}"
+        );
+        let shown = search(&mut app, "zzqx nothing");
+        assert!(
+            matches!(&app.search.results, Loadable::Loaded(results) if results.is_empty()),
+            "an unknown word left the search loading"
+        );
+        assert!(
+            shown.keys().any(|text| text.starts_with("No results")),
+            "no empty note: {shown:?}"
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     /// No demo page is left saying "Loading…": the sample data has no
     /// server to wait for, so anything still loading once the page settles
     /// is waiting for ever (Liked Songs ended in such a row).
@@ -4966,6 +5030,17 @@ mod tests {
             "no name filled in: {name:?}"
         );
         run(&mut app, vec![egui::Event::Text("Road songs".into())]);
+        // Back puts the keyboard away (the field lets go); the field must
+        // not take it straight back, or the keyboard never goes.
+        assert!(ctx.text_edit_focused(), "the name field is not focused");
+        ctx.memory_mut(|memory| memory.stop_text_input());
+        for _ in 0..3 {
+            run(&mut app, Vec::new());
+        }
+        assert!(
+            !ctx.text_edit_focused(),
+            "the name field took the keyboard back"
+        );
         tap_at(&mut app, create + vec2(4.0, 6.0));
         assert!(
             app.actions.iter().any(

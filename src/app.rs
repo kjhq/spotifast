@@ -516,6 +516,9 @@ pub struct App {
     control_devices_stale: bool,
     /// Sample data is loaded; Spotify requests are disabled.
     pub offline: bool,
+    /// What a search finds while offline: the sample catalogue. Without
+    /// one, an offline search would wait on a Spotify that never answers.
+    pub offline_catalogue: Option<crate::api::models::SearchResults>,
     /// OS reports network path is available.
     pub network_reachable: bool,
     pub palette: Palette,
@@ -1366,6 +1369,7 @@ impl App {
             control_devices: None,
             control_devices_stale: true,
             offline: false,
+            offline_catalogue: None,
             network_reachable: true,
             palette,
             locale,
@@ -8295,6 +8299,19 @@ impl App {
         } else {
             Loadable::Loading
         };
+        if self.offline
+            && !query.is_empty()
+            && let Some(catalogue) = &self.offline_catalogue
+        {
+            let result = Ok(offline_search(catalogue, &query));
+            let serial = self.search.serial;
+            self.handle_api(ApiResponse::Search {
+                query,
+                serial,
+                result,
+            });
+            return;
+        }
         // An empty query also cancels requests waiting on Spotify's quota.
         self.backend.api(ApiRequest::Search {
             query,
@@ -10789,6 +10806,7 @@ impl App {
     /// to, so the phone can leave the app (still playing).
     #[cfg(any(target_os = "android", test))]
     pub(crate) fn back_pressed(&mut self, ctx: &egui::Context) -> bool {
+        let library_search = egui::Id::new(crate::ui::sidebar::LIBRARY_SEARCH_SHOWN_ID);
         // A menu or sheet open over the page closes first, and only it.
         if egui::Popup::is_any_open(ctx) {
             egui::Popup::close_all(ctx);
@@ -10814,6 +10832,15 @@ impl App {
         {
             // So do results, as Spotify's back arrow beside the field.
             self.actions.push(Action::LeaveSearch);
+        } else if matches!(self.page(), Page::Library)
+            && ctx
+                .data(|data| data.get_temp::<bool>(library_search))
+                .unwrap_or(false)
+        {
+            // The library's search closes and its words go, as Spotify's
+            // does, before Back leaves the tab.
+            ctx.data_mut(|data| data.insert_temp(library_search, false));
+            self.library.filter.clear();
         } else if self.can_go_back() {
             self.actions.push(Action::Back);
         } else {
@@ -16318,6 +16345,62 @@ fn friendly_page_error(locale: Locale, error: &crate::api::ApiError) -> String {
         )
         .into_owned(),
         _ => error.to_string(),
+    }
+}
+
+/// What the sample catalogue holds for a query: everything whose name, or
+/// whose artist, owner or show, has every word of it.
+fn offline_search(
+    catalogue: &crate::api::models::SearchResults,
+    query: &str,
+) -> crate::api::models::SearchResults {
+    use crate::api::models::Page;
+    let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+    let fits = |text: String| {
+        let text = text.to_lowercase();
+        words.iter().all(|word| text.contains(word.as_str()))
+    };
+    fn keep<T: Clone>(page: Option<&Page<T>>, fits: impl Fn(&T) -> bool) -> Option<Page<T>> {
+        page.map(|page| {
+            Page::whole(
+                page.items
+                    .iter()
+                    .filter(|item| fits(item))
+                    .cloned()
+                    .collect(),
+            )
+        })
+    }
+    let artists = |names: &[crate::api::models::ArtistRef]| {
+        names
+            .iter()
+            .map(|artist| artist.name.as_str())
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    crate::api::models::SearchResults {
+        tracks: keep(catalogue.tracks.as_ref(), |track| {
+            fits(format!("{} {}", track.name, artists(&track.artists)))
+        }),
+        artists: keep(catalogue.artists.as_ref(), |artist| {
+            fits(artist.name.clone())
+        }),
+        albums: keep(catalogue.albums.as_ref(), |album| {
+            fits(format!("{} {}", album.name, artists(&album.artists)))
+        }),
+        playlists: keep(catalogue.playlists.as_ref(), |playlist| {
+            fits(format!(
+                "{} {}",
+                playlist.name,
+                playlist.owner.display_name.as_deref().unwrap_or_default()
+            ))
+        }),
+        shows: keep(catalogue.shows.as_ref(), |show| {
+            fits(format!("{} {}", show.name, show.publisher))
+        }),
+        episodes: keep(catalogue.episodes.as_ref(), |episode| {
+            fits(episode.name.clone())
+        }),
     }
 }
 
@@ -25870,6 +25953,30 @@ mod tests {
         assert!(!app.can_go_back());
         assert!(!app.back_pressed(&ctx));
         assert!(app.actions.is_empty());
+    }
+
+    /// Spotify's Back closes the library's search, words and all, before
+    /// it leaves the tab.
+    #[test]
+    fn android_back_closes_the_library_search_before_leaving_the_tab() {
+        let mut app = test_app("android-back-library");
+        app.user = Some(crate::api::models::User::default());
+        app.open(Page::Library);
+        app.actions.clear();
+        let ctx = egui::Context::default();
+        let shown = egui::Id::new(crate::ui::sidebar::LIBRARY_SEARCH_SHOWN_ID);
+        ctx.data_mut(|data| data.insert_temp(shown, true));
+        app.library.filter = "bon".into();
+        assert!(app.back_pressed(&ctx));
+        assert!(app.actions.is_empty(), "{:?}", app.actions);
+        assert!(app.library.filter.is_empty());
+        assert_eq!(ctx.data(|data| data.get_temp::<bool>(shown)), Some(false));
+        assert!(app.back_pressed(&ctx));
+        assert!(
+            matches!(app.actions.as_slice(), [Action::Back]),
+            "the next Back did not leave the tab: {:?}",
+            app.actions
+        );
     }
 
     #[test]
