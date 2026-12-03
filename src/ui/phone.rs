@@ -3082,6 +3082,104 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    /// No text on a demo page is cut off by the edge of what holds it
+    /// (long names end in an ellipsis instead), and no two texts are drawn
+    /// over each other. An episode's title stopped mid-word at its row's
+    /// edge, and its "Played" ran under the row's menu button.
+    #[cfg(feature = "demo")]
+    #[test]
+    fn no_demo_text_is_cut_off_or_drawn_over_another() {
+        fn texts(shape: &egui::epaint::Shape, clip: Rect, out: &mut Vec<(String, Rect, Rect)>) {
+            match shape {
+                egui::epaint::Shape::Text(text) if !text.galley.job.text.trim().is_empty() => {
+                    out.push((
+                        text.galley.job.text.clone(),
+                        text.galley.rect.translate(text.pos.to_vec2()),
+                        clip,
+                    ));
+                }
+                egui::epaint::Shape::Vec(shapes) => {
+                    shapes.iter().for_each(|shape| texts(shape, clip, out));
+                }
+                _ => {}
+            }
+        }
+        SCREEN.with(|screen| screen.set(vec2(412.0, 4000.0)));
+        let (mut app, ctx, root) = demo_phone("phone-text-cut");
+        let screen = test_screen();
+        let views = [
+            (Page::Home, false),
+            (Page::Search, false),
+            (Page::Library, false),
+            (Page::LikedSongs, false),
+            (Page::Playlist("pl1".into()), false),
+            (Page::Album("alb0".into()), false),
+            (Page::Artist("art0".into()), false),
+            (Page::Show("sh0".into()), false),
+            (Page::Queue, false),
+            (Page::Settings, false),
+            (Page::Home, true),
+        ];
+        let mut faults = Vec::new();
+        for (page, player) in views {
+            let name = if player {
+                "player".to_owned()
+            } else {
+                format!("{page:?}")
+            };
+            app.open(page.clone());
+            for action in std::mem::take(&mut app.actions) {
+                app.apply(action, &ctx);
+            }
+            app.set_phone_player(player);
+            for _ in 0..6 {
+                frame(&mut app, &ctx, Vec::new());
+            }
+            let output = frame(&mut app, &ctx, Vec::new());
+            let mut found = Vec::new();
+            for clipped in &output.shapes {
+                texts(&clipped.shape, clipped.clip_rect, &mut found);
+            }
+            // What shows of each text: shelves that run on past the
+            // screen's edge are cut there on purpose.
+            let shown: Vec<(String, Rect, Rect)> = found
+                .into_iter()
+                .filter(|(_, rect, clip)| clip.intersects(*rect))
+                .collect();
+            for (text, rect, clip) in &shown {
+                let cut = rect.right() > clip.right() + 1.0 && clip.right() < screen.right() - 1.0;
+                if cut && rect.left() >= clip.left() - 1.0 {
+                    faults.push(format!(
+                        "{name}: {text:?} at {rect:?} cut at {:.0}",
+                        clip.right()
+                    ));
+                }
+            }
+            for (index, (text, rect, clip)) in shown.iter().enumerate() {
+                let visible = rect.intersect(*clip);
+                for (other, other_rect, other_clip) in &shown[index + 1..] {
+                    // A text drawn again a step off is its own shadow.
+                    if other == text {
+                        continue;
+                    }
+                    let other_visible = other_rect.intersect(*other_clip);
+                    let overlap = visible.intersect(other_visible);
+                    if overlap.is_positive()
+                        && overlap.width() > 2.0
+                        && overlap.height() > visible.height().min(other_visible.height()) * 0.4
+                    {
+                        faults.push(format!(
+                            "{name}: {text:?} at {visible:?} over {other:?} at {other_visible:?}"
+                        ));
+                    }
+                }
+            }
+        }
+        SCREEN.with(|screen| screen.set(vec2(412.0, 880.0)));
+        assert!(faults.is_empty(), "{}", faults.join("\n"));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     /// Every button on every demo page and the player, tapped, and every
     /// row held: whatever opens is a phone sheet across the screen's width
     /// or the account drawer, never a desktop popup beside what opened it.

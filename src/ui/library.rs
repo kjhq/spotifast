@@ -217,7 +217,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, page: Page) {
             widgets::virtual_rows(
                 ui,
                 episodes.len(),
-                super::show::EPISODE_ROW_HEIGHT,
+                super::show::episode_row_height(),
                 |ui, index| {
                     super::show::episode_row(app, ui, &episodes[index], None);
                 },

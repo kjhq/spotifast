@@ -15,9 +15,23 @@ use crate::util;
 use super::collection::{Hero, HeroArt, hero, hero_images, refresh_menu_item};
 use super::widgets;
 
-pub const EPISODE_ROW_HEIGHT: f32 = 128.0;
+const EPISODE_ROW_HEIGHT: f32 = 128.0;
 /// The cover of an episode row.
 const EPISODE_ART: f32 = 96.0;
+/// An episode on the phone, as Spotify lays it out: a small cover beside
+/// the title, the description under them, then the date and length, and
+/// the menu and play button along the foot.
+const PHONE_EPISODE_ROW_HEIGHT: f32 = 194.0;
+const PHONE_EPISODE_ART: f32 = 56.0;
+
+/// The height of an episode row here.
+pub fn episode_row_height() -> f32 {
+    if super::phone::enabled() {
+        PHONE_EPISODE_ROW_HEIGHT
+    } else {
+        EPISODE_ROW_HEIGHT
+    }
+}
 
 pub fn show(app: &mut App, ui: &mut egui::Ui, id: &str) {
     if !app.show_pages.contains_key(id) {
@@ -72,7 +86,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, id: &str) {
                 );
             } else {
                 let render_episodes = |ui: &mut egui::Ui, app: &mut App| {
-                    widgets::virtual_rows(ui, episodes.len(), EPISODE_ROW_HEIGHT, |ui, index| {
+                    widgets::virtual_rows(ui, episodes.len(), episode_row_height(), |ui, index| {
                         episode_row(app, ui, &episodes[index], show_image.as_deref());
                     });
                 };
@@ -305,6 +319,10 @@ pub fn episode_row(
     episode: &Episode,
     fallback_image: Option<&str>,
 ) {
+    if super::phone::enabled() {
+        phone_episode_row(app, ui, episode, fallback_image);
+        return;
+    }
     let palette = app.palette;
     let locale = app.locale;
     let (rect, response) = ui.allocate_exact_size(
@@ -371,7 +389,7 @@ pub fn episode_row(
         palette.secondary,
         text_rect.width(),
         2,
-        None,
+        Some('…'),
     );
     let description_rect = Rect::from_min_size(
         pos2(text_left, text_rect.top() + 26.0),
@@ -512,6 +530,250 @@ pub fn episode_row(
         });
     }
     let _ = RowContext::Uris(Arc::from([]));
+}
+
+/// Spotify's episode row on a phone. Everything stays inside the row's
+/// width: long titles and descriptions end in an ellipsis, and the date,
+/// length and progress share a line of their own above the buttons.
+fn phone_episode_row(
+    app: &mut App,
+    ui: &mut egui::Ui,
+    episode: &Episode,
+    fallback_image: Option<&str>,
+) {
+    let palette = app.palette;
+    let locale = app.locale;
+    let (rect, response) = ui.allocate_exact_size(
+        vec2(ui.available_width(), PHONE_EPISODE_ROW_HEIGHT),
+        Sense::click(),
+    );
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, true, episode.name.as_str())
+    });
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+    if response.is_pointer_button_down_on() {
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(6), palette.surface_hover);
+    }
+    let inner = rect.shrink2(vec2(0.0, 14.0));
+    let painter = ui.painter().with_clip_rect(rect);
+    let cover = Rect::from_min_size(inner.min, Vec2::splat(PHONE_EPISODE_ART));
+    let image = pick_image(&episode.images, app.art_px(PHONE_EPISODE_ART)).or(fallback_image);
+    widgets::paint_cover(
+        ui,
+        &palette,
+        image,
+        cover,
+        6.0,
+        Icon::Mic,
+        Some(app.backend.art()),
+    );
+    let now_playing = app.now_playing();
+    let is_current = now_playing
+        .as_ref()
+        .is_some_and(|now| now.uri == episode.uri);
+    let title_left = cover.right() + 12.0;
+    let title_width = inner.right() - title_left;
+    // Away from its podcast's page, a row names the podcast under the
+    // title.
+    let show_name = episode
+        .show
+        .as_ref()
+        .filter(|_| fallback_image.is_none())
+        .map(|show| show.name.as_str())
+        .filter(|name| !name.is_empty());
+    let title = crate::bidi::layout(
+        ui.painter(),
+        &episode.name,
+        theme::semibold(15.0),
+        if is_current {
+            palette.accent
+        } else {
+            palette.text
+        },
+        title_width,
+        if show_name.is_some() { 1 } else { 2 },
+        Some('…'),
+    );
+    let title_height = title.size().y;
+    let mut block = vec![title];
+    if let Some(name) = show_name {
+        block.push(crate::bidi::layout(
+            ui.painter(),
+            name,
+            theme::regular(13.0),
+            palette.secondary,
+            title_width,
+            1,
+            Some('…'),
+        ));
+    }
+    let block_height: f32 = block.iter().map(|galley| galley.size().y).sum::<f32>()
+        + if block.len() > 1 { 2.0 } else { 0.0 };
+    let mut y = cover.center().y - block_height / 2.0;
+    for galley in block {
+        let line = Rect::from_min_size(pos2(title_left, y), vec2(title_width, galley.size().y));
+        y += galley.size().y + 2.0;
+        painter.galley(crate::bidi::galley_pos(line, &galley), galley, palette.text);
+    }
+    let _ = title_height;
+
+    let description = util::strip_html(&episode.description);
+    let description = crate::bidi::layout(
+        ui.painter(),
+        &description,
+        theme::regular(13.0),
+        palette.secondary,
+        inner.width(),
+        2,
+        Some('…'),
+    );
+    let description_rect = Rect::from_min_size(
+        pos2(inner.left(), cover.bottom() + 10.0),
+        vec2(inner.width(), description.size().y),
+    );
+    painter.galley(
+        crate::bidi::galley_pos(description_rect, &description),
+        description,
+        palette.secondary,
+    );
+
+    // Date and length, or what is left, then how far it has been heard.
+    let meta_y = cover.bottom() + 10.0 + 36.0 + 8.0 + 8.0;
+    let mut meta = Vec::new();
+    if let Some(date) = &episode.release_date {
+        meta.push(util::format_date(locale, date));
+    }
+    let resume = episode.resume_point.as_ref();
+    let remaining = resume
+        .filter(|resume| !resume.fully_played && resume.resume_position_ms > 0)
+        .map(|resume| {
+            episode
+                .duration_ms
+                .saturating_sub(resume.resume_position_ms)
+        });
+    match remaining {
+        Some(left) => meta.push(
+            // Translators: {duration} is the time left in an episode, such as "12 min".
+            gettext(locale, "{duration} left")
+                .replace("{duration}", &util::format_episode_ms(locale, left)),
+        ),
+        None => meta.push(util::format_episode_ms(locale, episode.duration_ms)),
+    }
+    let mut x = inner.left();
+    if resume.is_some_and(|resume| resume.fully_played) {
+        let check = Rect::from_center_size(pos2(x + 7.0, meta_y), Vec2::splat(14.0));
+        Icon::CircleCheck
+            .image(palette.accent, 14.0)
+            .paint_at(ui, check);
+        x += 20.0;
+        meta.push(gettext(locale, "Played").into_owned());
+    }
+    let meta = crate::bidi::layout(
+        ui.painter(),
+        &meta.join(" • "),
+        theme::regular(12.5),
+        palette.secondary,
+        inner.right() - x,
+        1,
+        Some('…'),
+    );
+    let meta_width = meta.size().x;
+    painter.galley(
+        pos2(x, meta_y - meta.size().y / 2.0),
+        meta,
+        palette.secondary,
+    );
+    if let Some(resume) = resume.filter(|resume| {
+        !resume.fully_played && resume.resume_position_ms > 0 && episode.duration_ms > 0
+    }) {
+        let left = x + meta_width + 10.0;
+        let width = (inner.right() - left).min(72.0);
+        if width >= 24.0 {
+            let bar = Rect::from_min_size(pos2(left, meta_y - 2.0), vec2(width, 4.0));
+            painter.rect_filled(bar, 2.0, palette.surface_active);
+            let fraction = resume.resume_position_ms as f32 / episode.duration_ms as f32;
+            let filled =
+                Rect::from_min_size(bar.min, vec2(bar.width() * fraction.clamp(0.0, 1.0), 4.0));
+            painter.rect_filled(filled, 2.0, palette.accent);
+        }
+    }
+
+    // The foot: the menu on the left, play on the right.
+    let foot_y = inner.bottom() - 18.0;
+    let more_rect = Rect::from_center_size(pos2(inner.left() + 12.0, foot_y), Vec2::splat(44.0));
+    let mut more_ui = ui.new_child(
+        UiBuilder::new()
+            .max_rect(more_rect)
+            .layout(Layout::centered_and_justified(egui::Direction::LeftToRight)),
+    );
+    let more = theme::icon_button(
+        &mut more_ui,
+        super::widgets::more_icon(),
+        20.0,
+        palette.secondary,
+        palette.text,
+        &gettext(locale, "More"),
+    );
+    let button = Rect::from_center_size(pos2(inner.right() - 18.0, foot_y), Vec2::splat(36.0));
+    let mut child = ui.new_child(
+        UiBuilder::new()
+            .max_rect(button)
+            .layout(Layout::centered_and_justified(egui::Direction::LeftToRight)),
+    );
+    let playing_here = is_current && now_playing.as_ref().is_some_and(|now| now.playing);
+    if app.play_pending(&episode.uri) {
+        theme::circle_spinner(
+            &mut child,
+            36.0,
+            palette.text,
+            palette.window,
+            &gettext(locale, "Starting…"),
+        );
+    } else if theme::circle_button(
+        &mut child,
+        if playing_here {
+            Icon::PauseFilled
+        } else {
+            Icon::PlayFilled
+        },
+        36.0,
+        palette.text,
+        if palette.dark {
+            egui::Color32::WHITE
+        } else {
+            palette.text
+        },
+        palette.window,
+        &gettext(locale, if playing_here { "Pause" } else { "Play" }),
+    )
+    .clicked()
+    {
+        if is_current {
+            app.actions.push(Action::TogglePlay);
+        } else {
+            app.actions.push(Action::PlayEpisode {
+                uri: episode.uri.clone(),
+                resume_ms: episode.resume_ms(),
+            });
+        }
+    }
+    painter.hline(
+        rect.x_range(),
+        rect.bottom() - 0.5,
+        egui::Stroke::new(1.0, palette.outline),
+    );
+    let item = PlayableItem::Episode(episode.clone());
+    egui::Popup::menu(&more)
+        .frame(widgets::menu_frame(&palette))
+        .phone_sheet(&palette)
+        .show_sheet(|ui| widgets::item_menu(ui, app, &item, None, None));
+    egui::Popup::context_menu(&response)
+        .frame(widgets::menu_frame(&palette))
+        .phone_sheet(&palette)
+        .show_sheet(|ui| widgets::item_menu(ui, app, &item, None, None));
 }
 
 #[cfg(test)]

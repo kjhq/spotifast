@@ -3724,7 +3724,37 @@ fn shelf_cards(ui: &mut Ui, id: &str, add_contents: impl FnOnce(&mut Ui)) {
         });
     };
     let area = egui::ScrollArea::horizontal().id_salt(id);
-    if phone || ui.input(|input| input.has_touch_screen()) {
+    if phone {
+        // Spotify's shelves run on to the screen's edge, so the next card
+        // peeks out from it, rather than stopping at the page's margin. The
+        // last card still ends at the margin.
+        let screen = super::phone::screen(ui.ctx());
+        let left = (ui.max_rect().left() - screen.left()).clamp(0.0, 32.0);
+        let right = (screen.right() - ui.max_rect().right()).clamp(0.0, 32.0);
+        let mut room = ui.available_rect_before_wrap();
+        let top = room.top();
+        room.min.x -= left;
+        room.max.x += right;
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(room));
+        let clip = child.clip_rect();
+        child.set_clip_rect(
+            clip.with_min_x(clip.min.x.min(screen.left()))
+                .with_max_x(clip.max.x.max(screen.right())),
+        );
+        super::touch::horizontal(&mut child, id, area, true, |ui| {
+            ui.horizontal(|ui| {
+                let gap = ui.spacing().item_spacing.x;
+                ui.add_space(left);
+                cards(ui);
+                ui.add_space((right - gap).max(0.0));
+            });
+        });
+        let used = child.min_rect();
+        ui.advance_cursor_after_rect(Rect::from_min_max(
+            pos2(ui.max_rect().left(), top),
+            pos2(ui.max_rect().right(), used.max.y),
+        ));
+    } else if ui.input(|input| input.has_touch_screen()) {
         super::touch::horizontal(ui, id, area, true, cards);
     } else {
         crate::autoscroll::show(ui, area, egui::Vec2b::new(true, false), cards);
