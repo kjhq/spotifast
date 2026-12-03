@@ -471,6 +471,16 @@ fn phone_create_playlist(app: &mut App, ctx: &egui::Context) {
     let screen = ctx.content_rect();
     let mut create = false;
     let mut cancel = false;
+    // Spotify fills in "My playlist #N", the next of the account's own,
+    // chosen so a word typed replaces it.
+    let user = app.user.as_ref().map(|user| user.id.clone());
+    let own = app.library.playlists.get().map_or(0, |playlists| {
+        playlists
+            .iter()
+            .filter(|playlist| playlist.owner.id.is_some() && playlist.owner.id == user)
+            .count()
+    });
+    let suggested = format!("{} #{}", gettext(locale, "My playlist"), own + 1);
     // The status bar continues the screen's grey.
     super::phone::set_top_colour(ctx, palette.surface_hover);
     egui::Modal::new(egui::Id::new("dialog"))
@@ -532,6 +542,18 @@ fn phone_create_playlist(app: &mut App, ctx: &egui::Context) {
                 })
                 .inner;
             if ui.memory(|memory| memory.focused().is_none()) {
+                if name.is_empty() {
+                    name.clone_from(&suggested);
+                    let id = egui::Id::new("playlist-name");
+                    let mut state = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
+                    state
+                        .cursor
+                        .set_char_range(Some(egui::text::CCursorRange::two(
+                            egui::text::CCursor::new(0),
+                            egui::text::CCursor::new(name.chars().count()),
+                        )));
+                    state.store(ui.ctx(), id);
+                }
                 field.request_focus();
             }
             ui.painter().hline(

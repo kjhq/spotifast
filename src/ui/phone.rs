@@ -4194,8 +4194,8 @@ mod tests {
     }
 
     /// A new playlist is named on a screen of its own, as in Spotify's
-    /// phone app: the question, the name large, then Create, which makes
-    /// the playlist with the typed name; an empty name makes none.
+    /// phone app: the question, "My playlist #N" filled in and chosen, so
+    /// Create makes it as is and a word typed replaces it.
     #[cfg(feature = "demo")]
     #[test]
     fn a_new_playlist_is_named_on_its_own_screen() {
@@ -4247,12 +4247,12 @@ mod tests {
             run(app, vec![egui::Event::PointerMoved(at), press(at, true)]);
             run(app, vec![press(at, false)]);
         };
-        tap_at(&mut app, create + vec2(4.0, 6.0));
+        let Some(crate::model::Dialog::CreatePlaylist { name, .. }) = &app.dialog else {
+            panic!("the dialog closed");
+        };
         assert!(
-            !app.actions
-                .iter()
-                .any(|action| matches!(action, Action::CreatePlaylist { .. })),
-            "a playlist with no name"
+            name.starts_with("My playlist #"),
+            "no name filled in: {name:?}"
         );
         run(&mut app, vec![egui::Event::Text("Road songs".into())]);
         tap_at(&mut app, create + vec2(4.0, 6.0));
