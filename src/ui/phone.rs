@@ -3195,6 +3195,133 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    /// Spotify's phone album header: the artist on a line of their own,
+    /// then "Album • 2022"; the song count and length wait at the foot of
+    /// the list, under the release date.
+    #[cfg(feature = "demo")]
+    #[test]
+    fn an_album_names_its_artist_then_its_kind_and_year() {
+        SCREEN.with(|screen| screen.set(vec2(412.0, 4000.0)));
+        let (mut app, ctx, root) = demo_phone("phone-album-byline");
+        app.open(Page::Album("alb0".into()));
+        for action in std::mem::take(&mut app.actions) {
+            app.apply(action, &ctx);
+        }
+        for _ in 0..3 {
+            frame(&mut app, &ctx, Vec::new());
+        }
+        let shown = text_positions(&frame(&mut app, &ctx, Vec::new()));
+        let find = |part: &str| {
+            shown
+                .iter()
+                .filter(|(text, _)| text.contains(part))
+                .map(|(text, pos)| (text.clone(), *pos))
+                .min_by(|a, b| a.1.y.total_cmp(&b.1.y))
+        };
+        let (_, artist) = find("Bonobo").expect("no artist in the header");
+        let (kind_text, kind) = find("Album").expect("no kind in the header");
+        let (_, year) = find("2022").expect("no year in the header");
+        assert!(
+            kind.y > artist.y + 10.0 && (year.y - kind.y).abs() < 4.0,
+            "artist {artist:?}, then {kind_text:?} at {kind:?} with the year at {year:?}"
+        );
+        let (_, first_song) = find("Rosewood").expect("no songs");
+        let (count_text, count) = find(" songs").expect("no song count");
+        assert!(
+            count.y > first_song.y,
+            "{count_text:?} sits in the header at {count:?}, above the songs"
+        );
+        SCREEN.with(|screen| screen.set(vec2(412.0, 880.0)));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// The demo has no server, so it makes a new playlist itself: Create
+    /// opens the new, empty playlist rather than spinning for ever.
+    #[cfg(feature = "demo")]
+    #[test]
+    fn a_demo_playlist_is_made_and_opened() {
+        let (mut app, ctx, root) = demo_phone("phone-demo-create");
+        app.actions.push(Action::CreatePlaylist {
+            name: "Road tunes".into(),
+            public: false,
+            add_uris: Vec::new(),
+        });
+        let whole = |app: &mut App| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(test_screen()),
+                    ..Default::default()
+                },
+                |ui| app.frame_ui(ui),
+            );
+            output.textures_delta.clear();
+            output
+        };
+        whole(&mut app);
+        whole(&mut app);
+        assert!(
+            app.dialog.is_none(),
+            "still on the name screen: {:?}",
+            app.dialog
+        );
+        let Page::Playlist(id) = app.page().clone() else {
+            panic!("the new playlist did not open: {:?}", app.page());
+        };
+        let page = app.playlist_pages.get(&id).expect("no page for it");
+        assert!(
+            matches!(&page.playlist, Loadable::Loaded(list) if list.name == "Road tunes"),
+            "the new playlist's page is not ready"
+        );
+        assert!(page.items.is_complete(), "its empty list still loads");
+        assert!(
+            app.library
+                .playlists
+                .get()
+                .is_some_and(|lists| lists.iter().any(|list| list.id == id)),
+            "Your Library lacks the new playlist"
+        );
+        // Like Spotify's, the empty playlist invites songs, with no count
+        // of none and no play button with nothing to play.
+        ctx.enable_accesskit();
+        for _ in 0..3 {
+            frame(&mut app, &ctx, Vec::new());
+        }
+        let output = frame(&mut app, &ctx, Vec::new());
+        let labels: Vec<String> = output
+            .platform_output
+            .accesskit_update
+            .as_ref()
+            .expect("a tree")
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.label().map(str::to_owned))
+            .collect();
+        assert!(
+            !labels
+                .iter()
+                .any(|label| label == "Play" || label == "Shuffle"),
+            "an empty playlist offers Play: {labels:?}"
+        );
+        let shown = text_positions(&output);
+        assert!(
+            !shown.keys().any(|text| text.contains("0 songs")),
+            "it counts no songs: {shown:?}"
+        );
+        let add = *shown
+            .get("Add to this playlist")
+            .unwrap_or_else(|| panic!("no way to add songs: {shown:?}"));
+        app.actions.clear();
+        tap(&mut app, &ctx, add + vec2(6.0, 6.0));
+        assert!(
+            app.actions
+                .iter()
+                .any(|action| matches!(action, Action::FocusSearch)),
+            "Add to this playlist did not open Search: {:?}",
+            app.actions
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     /// "Add to playlist" opens Spotify's screen of its own on the phone:
     /// Cancel, the playlists to tick with Liked Songs first, and Done,
     /// which alone changes anything.

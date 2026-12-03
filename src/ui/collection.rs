@@ -225,12 +225,19 @@ fn hero_text(app: &mut App, ui: &mut egui::Ui, hero: &Hero<'_>, cover_size: f32,
     {
         hero_description(app, ui, &palette, description);
     }
-    // On the phone the owner has a line of their own, as in Spotify's app;
-    // the rest follows on the next.
-    let split = if phone && hero.avatar.is_some() {
-        1.min(hero.byline.len())
-    } else {
+    // On the phone the owner (or an album's artists) has a line of their
+    // own, as in Spotify's app; the rest follows on the next.
+    let artists = hero
+        .byline
+        .iter()
+        .take_while(|(_, page)| matches!(page, Some(Page::Artist(_))))
+        .count();
+    let split = if !phone {
         0
+    } else if hero.avatar.is_some() {
+        artists.max(1).min(hero.byline.len())
+    } else {
+        artists
     };
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
@@ -428,6 +435,13 @@ pub fn actions_row(
             more_button(app, ui, &actions);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 18.0;
+                // An empty list has nothing to play, so, as in Spotify's
+                // app, no play button.
+                let empty =
+                    !is_filtered && actions.view.as_ref().is_some_and(|uris| uris.is_empty());
+                if empty {
+                    return;
+                }
                 // The page scrolls below the top bar.
                 let bar_foot = ui.clip_rect().top();
                 if actions.play_uri.is_some() {
@@ -1311,7 +1325,46 @@ fn table_contents(app: &mut App, ui: &mut egui::Ui, table: Table<'_>) {
         ui.add_space(8.0);
         widgets::error_row(ui, app, error, Some(table.page.clone()));
     }
-    if rows == 0 && needle.is_empty() && !table.loading && table.error.is_none() {
+    let own_playlist = matches!(
+        &table.context,
+        RowContext::Context {
+            editable_playlist: Some(_),
+            ..
+        } | RowContext::View {
+            editable_playlist: Some(_),
+            ..
+        }
+    );
+    if rows == 0
+        && needle.is_empty()
+        && !table.loading
+        && table.error.is_none()
+        && own_playlist
+        && super::phone::enabled()
+    {
+        // Spotify's phone app invites songs into a new playlist.
+        ui.add_space(40.0);
+        ui.vertical_centered(|ui| {
+            theme::text(
+                ui,
+                gettext(locale, "Let's start building your playlist"),
+                theme::bold(18.0),
+                palette.text,
+            );
+            ui.add_space(16.0);
+            let add = egui::Button::new(
+                egui::RichText::new(gettext(locale, "Add to this playlist"))
+                    .font(theme::bold(15.0))
+                    .color(egui::Color32::BLACK),
+            )
+            .fill(egui::Color32::WHITE)
+            .corner_radius(24.0)
+            .min_size(vec2(200.0, 48.0));
+            if ui.add(add).clicked() {
+                app.actions.push(Action::FocusSearch);
+            }
+        });
+    } else if rows == 0 && needle.is_empty() && !table.loading && table.error.is_none() {
         widgets::empty_state(
             ui,
             &palette,
@@ -2099,7 +2152,10 @@ pub fn playlist(app: &mut App, ui: &mut egui::Ui, id: &str) {
             } else {
                 song_count(app.locale, count)
             };
-            byline.push((count_text, None));
+            // Spotify's phone app counts no songs on an empty playlist.
+            if count > 0 || !super::phone::enabled() {
+                byline.push((count_text, None));
+            }
             let images = hero_images(
                 &playlist.images,
                 preview
@@ -2141,6 +2197,10 @@ pub fn playlist(app: &mut App, ui: &mut egui::Ui, id: &str) {
             let mut actions =
                 playlist_actions(app.locale, playlist, owned, saved, view_play, reload_action);
             actions.plays_shown_rows = hides;
+            // A playlist known to hold nothing shows the phone's empty row.
+            if super::phone::enabled() && page.items.is_complete() && items.is_empty() {
+                actions.view = Some(Arc::from(Vec::<String>::new()));
+            }
             if !app.network_reachable {
                 disabled_actions_row(app, ui, actions, Some(&mut page.filter));
             } else {
@@ -2362,6 +2422,14 @@ pub fn album(app: &mut App, ui: &mut egui::Ui, id: &str) {
                 theme::text(
                     ui,
                     util::format_date(app.locale, date),
+                    theme::regular(12.5),
+                    palette.secondary,
+                );
+            }
+            if super::phone::enabled() {
+                theme::text(
+                    ui,
+                    album_count_text(app.locale, album, &page.tracks),
                     theme::regular(12.5),
                     palette.secondary,
                 );
@@ -2605,21 +2673,29 @@ fn album_hero(
             .as_deref()
             .filter(|date| date.len() >= 10)
             .unwrap_or(year);
+        // Spotify's phone header reads "Album • 2022" under the artists.
+        if super::phone::enabled() {
+            byline.push((app.album_kind_label(album).into_owned(), None));
+        }
         byline_tooltip = Some((byline.len(), util::format_date(app.locale, date)));
         byline.push((year.to_string(), None));
     }
-    let count = album.total_tracks.unwrap_or(tracks.items.len() as u32);
-    let duration: u64 = tracks
-        .items
-        .iter()
-        .map(|track| track.duration_ms as u64)
-        .sum();
-    let count_text = if tracks.is_complete() {
-        songs_and_duration(app.locale, count, duration)
-    } else {
-        song_count(app.locale, count)
-    };
-    byline.push((count_text, None));
+    // On the phone the count and length wait at the foot of the list.
+    if !super::phone::enabled() {
+        byline.push((album_count_text(app.locale, album, tracks), None));
+    }
+    // The first artist's photo, once their page has it.
+    let avatar = album
+        .artists
+        .first()
+        .and_then(|artist| artist.id.as_ref())
+        .and_then(|id| app.artist_pages.get(id))
+        .and_then(|page| match &page.artist {
+            Loadable::Loaded(artist) => pick_image(&artist.images, 64).map(str::to_owned),
+            _ => None,
+        })
+        .filter(|_| super::phone::enabled())
+        .map(Avatar::Url);
     let images = hero_images(
         &album.images,
         preview.map(|album| album.images.as_slice()),
@@ -2637,10 +2713,29 @@ fn album_hero(
             description: None,
             byline,
             byline_tooltip,
-            avatar: None,
+            avatar,
             round: false,
         },
     );
+}
+
+/// "12 songs, 56 min 42 sec" once every song is known, else the count.
+fn album_count_text(
+    locale: Locale,
+    album: &Album,
+    tracks: &PagedList<crate::api::models::Track>,
+) -> String {
+    let count = album.total_tracks.unwrap_or(tracks.items.len() as u32);
+    let duration: u64 = tracks
+        .items
+        .iter()
+        .map(|track| track.duration_ms as u64)
+        .sum();
+    if tracks.is_complete() {
+        songs_and_duration(locale, count, duration)
+    } else {
+        song_count(locale, count)
+    }
 }
 
 fn liked_row(saved: &crate::api::models::SavedTrack) -> TableItem {

@@ -3091,6 +3091,8 @@ mod tests {
                 .map(|item| item.uri().to_string())
                 .collect();
             let saved_uris = app.queue_playlist_uris();
+            // The request as sent to Spotify, not the demo's own answer.
+            app.offline_catalogue = None;
             accessible_frame(&ctx, &mut app, vec![]);
             let tree = accessible_frame(&ctx, &mut app, vec![]);
             let save = accessible_node(&tree, &gettext(locale, "Save as a playlist"), Role::Button);

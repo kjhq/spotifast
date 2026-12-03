@@ -1940,6 +1940,39 @@ impl App {
         self.user.as_ref().map(|user| user.id.as_str())
     }
 
+    /// Makes a new, empty playlist without a server, as the demo has none,
+    /// and answers as Spotify would, so it opens and joins Your Library.
+    fn make_offline_playlist(&mut self, name: String, public: bool) {
+        let id = (1..)
+            .map(|n| format!("made{n}"))
+            .find(|id| !self.playlist_pages.contains_key(id))
+            .unwrap_or_default();
+        let playlist = Playlist {
+            id: id.clone(),
+            uri: format!("spotify:playlist:{id}"),
+            name,
+            owner: crate::api::models::Owner {
+                id: self.user.as_ref().map(|user| user.id.clone()),
+                display_name: self
+                    .user
+                    .as_ref()
+                    .and_then(|user| user.display_name.clone()),
+                uri: None,
+            },
+            public: Some(public),
+            tracks: Some(crate::api::models::TrackCount { total: 0 }),
+            ..Playlist::default()
+        };
+        let mut page = PlaylistPage {
+            playlist: Loadable::Loaded(playlist.clone()),
+            ..PlaylistPage::default()
+        };
+        page.items
+            .absorb(0, crate::api::models::Page::whole(Vec::new()));
+        self.playlist_pages.insert(id, page);
+        self.handle_api(ApiResponse::PlaylistCreated(Ok(playlist)));
+    }
+
     /// The library list's entry for a playlist, when it holds one.
     /// Fills library playlists the Web API listed blank from the headers
     /// the streaming session read, and asks it once about the rest.
@@ -13938,6 +13971,11 @@ impl App {
                     public,
                     add_uris,
                 });
+                // The demo has no server to make it: it makes it here.
+                if self.offline && self.offline_catalogue.is_some() {
+                    self.make_offline_playlist(name, public);
+                    return;
+                }
                 self.backend.api(ApiRequest::CreatePlaylist {
                     name,
                     public,
