@@ -3728,7 +3728,32 @@ mod tests {
         app.apply(Action::Next, &ctx);
         assert!(app.sleep_pause_check.is_none(), "a skip kept the check");
         assert!(app.believed_playing());
-        app.apply(Action::TogglePlay, &ctx);
+
+        // A device named without an id cannot be told from the next one,
+        // so the timer pauses it without arming a second look.
+        let selected = app.selected_device.take();
+        let device = app
+            .remote
+            .as_mut()
+            .and_then(|remote| remote.state.device.as_mut())
+            .expect("the demo speaker");
+        let id = device.id.take();
+        assert_eq!(app.target(), crate::app::Target::Remote(None));
+        app.sleep_timer = Some(SleepDeadline::At(
+            std::time::Instant::now() - std::time::Duration::from_secs(1),
+        ));
+        app.background_frame(&ctx);
+        assert!(!app.believed_playing(), "the timer did not pause");
+        assert!(
+            app.sleep_pause_check.is_none(),
+            "a check was armed for a device without an id"
+        );
+        app.remote
+            .as_mut()
+            .and_then(|remote| remote.state.device.as_mut())
+            .expect("the demo speaker")
+            .id = id;
+        app.selected_device = selected;
 
         // An hour reads as one, and turning the timer off says so.
         let said = |app: &App| app.toasts.last().map(|toast| toast.message.clone());

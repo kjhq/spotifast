@@ -52,7 +52,13 @@ PACKAGE = "dev.kjhq.spotifast"
 # What a demo build logs when it opens on the sample data (src/android.rs).
 DEMO_LOG_LINE = "opened on the sample data"
 # agent-device commands that send input to the device or capture it.
-GUARDED = {"press", "click", "fill", "type", "longpress", "swipe", "scroll", "back", "screenshot", "snapshot"}
+GUARDED = {
+    "press", "click", "fill", "type", "longpress", "swipe", "scroll", "gesture", "back", "home",
+    "screenshot", "snapshot",
+}
+# Captures: harmless while no process of the app runs (after a crash, say),
+# as no session can be in the picture.
+CAPTURES = {"screenshot", "snapshot"}
 
 
 # PlaybackState's numbers, which older Android images print alone.
@@ -119,19 +125,22 @@ class Crawl:
 
     # Device ---------------------------------------------------------------
 
-    def guard(self) -> None:
+    def guard(self, op: str = "") -> None:
         """Before an input or a capture: a new process of the app must prove
         demo data first, so nothing is sent to or saved from a signed-in
-        session that replaced the demo one."""
+        session that replaced the demo one. An input while no process runs
+        waits for one that proves it, or stops the crawl, so it cannot land
+        on whatever is under the app."""
         if self.live or not self.app_pid:
             return
         pid = self.adb("shell", "pidof", PACKAGE).strip()
-        if pid and pid != self.app_pid:
-            self.ensure_demo()
+        if pid == self.app_pid or not pid and op in CAPTURES:
+            return
+        self.ensure_demo()
 
     def ad(self, *args: str, check: bool = True) -> str:
         if args and args[0] in GUARDED:
-            self.guard()
+            self.guard(args[0])
         # Bound to the serial adb reads, so taps, shots, logs and keyboard
         # all address one device.
         run = subprocess.run(
@@ -217,6 +226,15 @@ class Crawl:
         # prove demo data again before the crawl goes on.
         if pid and pid != self.app_pid:
             self.ensure_demo()
+        bad = self.flag_log(step)
+        if not pid:
+            self.flags.append(f"**{step}**: the app is not running any more.")
+            return False
+        return not bad
+
+    def flag_log(self, step: str) -> bool:
+        """Flags crashes and too-wide pages in the log lines not checked yet;
+        true if it found a crash."""
         self.read_log()
         log = "\n".join(self.log_pending)
         self.log_pending.clear()
@@ -236,10 +254,7 @@ class Crawl:
                 self.flags.append(f"**{step}**: page {line}")
         if bad:
             self.flags.append(f"**{step}**: crash in the log:\n\n```\n" + "\n".join(bad[-8:]) + "\n```")
-        if not pid:
-            self.flags.append(f"**{step}**: the app is not running any more.")
-            return False
-        return not bad
+        return bool(bad)
 
     def shade_open(self) -> bool:
         focus = next(
@@ -308,11 +323,13 @@ class Crawl:
         if others:
             self.notes.append(f"{name}: skipped, other players have controls in the shade: {', '.join(others)}.")
             return
-        self.ad("home")
-        self.settle(2)
-        self.adb("shell", "cmd", "statusbar", "expand-notifications")
-        self.settle(1.5)
         try:
+            # Inside the try: a failure here still closes the shade and
+            # brings the app back.
+            self.ad("home")
+            self.settle(2)
+            self.adb("shell", "cmd", "statusbar", "expand-notifications")
+            self.settle(1.5)
             if not self.shade_button("com.android.systemui:id/actionNext"):
                 self.flags.append(f"**{name}**: no player in the notification shade.")
                 return
@@ -503,6 +520,8 @@ class Crawl:
             # Inside the try: a host timeout after the device took the
             # command still puts the shade, Home and Recents back.
             self.adb("shell", "cmd", "statusbar", "send-disable-flag", "statusbar-expansion", "recents", "home")
+            # The monkey's events go to whatever process is running then.
+            self.guard("monkey")
             out = self.adb(
                 "shell", "monkey", "-p", PACKAGE,
                 "--pct-syskeys", "0", "--pct-appswitch", "0", "--pct-anyevent", "0",
@@ -522,9 +541,9 @@ class Crawl:
         if "// CRASH" in out or "// NOT RESPONDING" in out:
             self.flags.append(f"**monkey seed {seed}**: monkey saw a crash or freeze; see monkey-{seed}.log")
         self.notes.append(f"monkey: {events} random events, seed {seed}.")
-        self.shot(f"after-monkey-{seed}")
         if not self.healthy(f"monkey seed {seed}"):
             self.relaunch()
+        self.shot(f"after-monkey-{seed}")
 
     def restore_system_bars(self) -> None:
         """Turns the shade, Home and Recents back on, trying a few times; if
@@ -559,7 +578,7 @@ class Crawl:
         return path
 
     def report(self) -> Path:
-        sheet = self.contact_sheet()
+        sheet = self.contact_sheet() if self.shots else "none, no screenshots"
         lines = [
             "# Spotifast emulator crawl",
             "",
@@ -654,30 +673,38 @@ def main() -> int:
 
 def crawl_all(crawl: Crawl, args: argparse.Namespace) -> int:
     crawl.skip_old_log()
-    crawl.relaunch()
-    crawl.shot("launch")  # also learns the screen size
-    stuck = crawl.preflight()
-    if stuck:
-        print(f"crawl: {stuck}", file=sys.stderr)
-        return 2
-    crawl.healthy("launch")
-    checks = args.checks.split(",")
-    for name in args.tabs.split(","):
-        x = TABS[name]
-        if "colours" in checks:
-            crawl.check_colours(name, x)
-        if "vertical" in checks:
-            crawl.check_vertical(name, x)
-        if "sideways" in checks:
-            crawl.check_sideways(name, x)
-        if "taps" in checks:
-            crawl.check_taps(name, x)
-    if "background" in checks:
-        crawl.check_background()
-    if args.monkey:
-        crawl.monkey(args.monkey, args.seed)
-    path = crawl.report()
-    print(path.read_text())
+    try:
+        crawl.relaunch()
+        crawl.shot("launch")  # also learns the screen size
+        stuck = crawl.preflight()
+        if stuck:
+            print(f"crawl: {stuck}", file=sys.stderr)
+            return 2
+        crawl.healthy("launch")
+        checks = args.checks.split(",")
+        for name in args.tabs.split(","):
+            x = TABS[name]
+            if "colours" in checks:
+                crawl.check_colours(name, x)
+            if "vertical" in checks:
+                crawl.check_vertical(name, x)
+            if "sideways" in checks:
+                crawl.check_sideways(name, x)
+            if "taps" in checks:
+                crawl.check_taps(name, x)
+        if "background" in checks:
+            crawl.check_background()
+        if args.monkey:
+            crawl.monkey(args.monkey, args.seed)
+    finally:
+        # Also when the crawl stops early: the crashes logged before it
+        # stopped and the flags so far still reach the report.
+        try:
+            crawl.flag_log("end")
+        except (OSError, subprocess.SubprocessError) as error:
+            crawl.flags.append(f"**end**: could not read the log: {error}")
+        path = crawl.report()
+        print(path.read_text())
     return 1 if crawl.flags else 0
 
 

@@ -83,14 +83,18 @@ class FakeDevice(crawl.Crawl):
     """A crawl whose adb answers from a list of log lines and a process ID,
     and records the agent-device commands it would send."""
 
-    def __init__(self, lines, pid="123"):
-        super().__init__("agent-device", "emulator-5554", Path("."))
+    def __init__(self, lines, pid="123", out=Path(".")):
+        super().__init__("agent-device", "emulator-5554", out)
         self.lines = lines
         self.pid = pid
         self.media = ""
         self.sent = []
+        self.adb_sent = []
+        # Runs when the app is opened, as a launch changes the device.
+        self.on_open = lambda: None
 
     def adb(self, *args, timeout=60):
+        self.adb_sent.append(args)
         if args[:1] == ("logcat",):
             return "\n".join(self.lines)
         if args[:2] == ("shell", "pidof"):
@@ -101,7 +105,9 @@ class FakeDevice(crawl.Crawl):
 
     def ad(self, *args, check=True):
         if args and args[0] in crawl.GUARDED:
-            self.guard()
+            self.guard(args[0])
+        if args[:1] == ("open",):
+            self.on_open()
         self.sent.append(args)
         return ""
 
@@ -160,6 +166,50 @@ class DemoLaunchTest(unittest.TestCase):
         with self.assertRaises(SystemExit):
             device.ad("press", "10", "10")
         self.assertEqual(len(device.sent), 1, "an input went to the new process")
+
+    def test_a_restarted_app_gets_no_gesture_and_no_monkey(self):
+        device = FakeDevice([], pid="123")
+        device.skip_old_log()
+        device.lines.append(logged("123", DEMO))
+        device.ensure_demo()
+        device.width, device.height = 1080, 2400
+        device.pid = "456"
+        with self.assertRaises(SystemExit):
+            device.pan(0.5, 0.5, 0, -0.3)
+        with self.assertRaises(SystemExit):
+            device.monkey(10, 7)
+        self.assertEqual(device.sent, [], "an input went to the new process")
+        monkeys = [args for args in device.adb_sent if "monkey" in args]
+        self.assertEqual(monkeys, [], "the monkey ran on the new process")
+        # The shade, Home and Recents are back on all the same.
+        self.assertIn(("shell", "cmd", "statusbar", "send-disable-flag", "none"), device.adb_sent)
+
+    def test_with_the_app_gone_inputs_stop_and_pictures_go_on(self):
+        device = FakeDevice([], pid="123")
+        device.skip_old_log()
+        device.lines.append(logged("123", DEMO))
+        device.ensure_demo()
+        device.pid = ""
+        # A picture of what the crash left shows no session.
+        device.ad("screenshot", "crash.png")
+        with self.assertRaises(SystemExit):
+            device.ad("press", "10", "10")
+        self.assertEqual(device.sent, [("screenshot", "crash.png")])
+
+    def test_a_crawl_stopped_early_still_reports_the_crash_before_it(self):
+        with tempfile.TemporaryDirectory() as out:
+            device = FakeDevice([], pid="123", out=Path(out))
+
+            def crash_and_restart_signed_in():
+                device.lines.append(logged("123", "panic in Rust"))
+                device.pid = "456"
+
+            device.on_open = crash_and_restart_signed_in
+            args = types.SimpleNamespace(checks="", tabs="", monkey=0, seed=7)
+            with self.assertRaises(SystemExit):
+                crawl.crawl_all(device, args)
+            report = (Path(out) / "report.md").read_text()
+            self.assertIn("panic in Rust", report)
 
     def test_a_missing_marker_stops_the_crawl(self):
         crawl.demo_marked = lambda serial: False

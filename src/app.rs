@@ -2242,6 +2242,9 @@ impl App {
             state.is_playing = true;
             remote.received_at = Instant::now();
         }
+        // From here on the clock runs against the song now playing, which a
+        // request above may have just replaced.
+        let duration = state.item.as_ref().map_or(0, PlayableItem::duration_ms);
         if let Some(playing) = playing
             && playing != state.is_playing
         {
@@ -12035,7 +12038,11 @@ impl App {
         self.sleep_timer = None;
         if self.believed_playing() {
             self.toggle_play();
-            self.sleep_pause_check = Some((Instant::now() + SLEEP_PAUSE_CHECK, self.target()));
+            // A device the Web API names without an id cannot be told apart
+            // from the next one, so only a known target gets the second look.
+            let target = self.target();
+            self.sleep_pause_check = (target != Target::Remote(None))
+                .then(|| (Instant::now() + SLEEP_PAUSE_CHECK, target));
         }
     }
 
@@ -17293,6 +17300,40 @@ mod tests {
             queue.currently_playing.as_ref().map(PlayableItem::uri),
             Some(other.uri.as_str()),
             "the queue still names the old song"
+        );
+
+        // The end-of-song check runs against the new song: a seek past the
+        // end of a short old song neither restarts nor skips a long new one.
+        if let Some(PlayableItem::Track(track)) = app.remote.as_mut().unwrap().state.item.as_mut() {
+            track.duration_ms = 40_000;
+        }
+        let long = app.library.liked.items[4].track.clone();
+        let long_id = crate::util::uri_id(&long.uri).expect("an id").to_string();
+        app.track_cache
+            .get_mut(&long_id)
+            .expect("cached")
+            .duration_ms = 180_000;
+        app.apply(
+            Action::PlayUris {
+                uris: vec![long.uri.clone()],
+                index: 0,
+            },
+            &ctx,
+        );
+        app.pending_remote_position = Some((60_000, Instant::now()));
+        draw(&ctx, &mut app);
+        let state = &app.remote.as_ref().unwrap().state;
+        assert_eq!(
+            state.item.as_ref().map(PlayableItem::uri),
+            Some(long.uri.as_str()),
+            "the old song's length ended the new one"
+        );
+        assert!(
+            state
+                .progress_ms
+                .is_some_and(|at| (60_000..65_000).contains(&at)),
+            "the old song's length restarted the new one: {:?}",
+            state.progress_ms
         );
     }
 
