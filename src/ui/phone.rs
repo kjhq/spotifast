@@ -341,13 +341,46 @@ fn deep(colour: Color32) -> Color32 {
     Color32::from(egui::Rgba::from_rgb(scaled.r(), scaled.g(), scaled.b()))
 }
 
+/// How far a finger must travel on the mini player to change the song or
+/// open the player.
+const MINI_SWIPE: f32 = 56.0;
+
 fn mini_player(app: &mut App, ui: &mut egui::Ui, now: &NowPlaying, card: Rect) {
     let palette = app.palette;
     let fill = cover_colour(app, now);
     ui.painter().rect_filled(card, CornerRadius::same(6), fill);
     // The whole card opens Now Playing; its buttons, added later,
-    // take their own taps.
-    let open = ui.interact(card, Id::new("phone-mini-player"), Sense::click());
+    // take their own taps. A sideways swipe changes the song, as in
+    // Spotify, and the song slides with the finger on the way.
+    let open = ui.interact(card, Id::new("phone-mini-player"), Sense::click_and_drag());
+    let slide_id = Id::new("phone-mini-player-slide");
+    let mut slide = 0.0;
+    if open.dragged()
+        && let Some(drag) = open.total_drag_delta()
+    {
+        let sideways = if drag.x.abs() > drag.y.abs() {
+            drag.x
+        } else {
+            0.0
+        };
+        ui.ctx().data_mut(|data| data.insert_temp(slide_id, drag));
+        slide = sideways.clamp(-card.width() * 0.5, card.width() * 0.5);
+    }
+    if open.drag_stopped() {
+        let drag = ui
+            .ctx()
+            .data_mut(|data| data.remove_temp::<egui::Vec2>(slide_id))
+            .unwrap_or_default();
+        if drag.x.abs() > MINI_SWIPE && drag.x.abs() > drag.y.abs() {
+            app.actions.push(if drag.x < 0.0 {
+                Action::Next
+            } else {
+                Action::Previous
+            });
+        } else if -drag.y > MINI_SWIPE && -drag.y > drag.x.abs() {
+            app.actions.push(Action::SetPhonePlayer(true));
+        }
+    }
     open.widget_info(|| {
         egui::WidgetInfo::labeled(
             egui::WidgetType::Button,
@@ -356,17 +389,8 @@ fn mini_player(app: &mut App, ui: &mut egui::Ui, now: &NowPlaying, card: Rect) {
         )
     });
     let cover = Rect::from_min_size(
-        pos2(card.left() + 8.0, card.center().y - 20.0),
+        pos2(card.left() + 8.0 + slide, card.center().y - 20.0),
         vec2(40.0, 40.0),
-    );
-    widgets::playing_cover(
-        ui,
-        &palette,
-        app.backend.art(),
-        "phone-mini-player",
-        app.small_art(now, cover.width()),
-        cover,
-        4.0,
     );
 
     // Buttons from the right: play, like, devices.
@@ -412,12 +436,32 @@ fn mini_player(app: &mut App, ui: &mut egui::Ui, now: &NowPlaying, card: Rect) {
         app.actions.push(Action::ToggleDevicesPopup);
     }
 
+    // The song, cover and words, slides inside the card's left part and
+    // never over the buttons.
+    let song_area = Rect::from_min_max(
+        pos2(card.left() + 4.0, card.top()),
+        pos2(right - 2.0, card.bottom()),
+    );
+    let mut song_ui = ui.new_child(egui::UiBuilder::new().max_rect(song_area));
+    song_ui.set_clip_rect(song_area.intersect(ui.clip_rect()));
+    widgets::playing_cover(
+        &song_ui,
+        &palette,
+        app.backend.art(),
+        "phone-mini-player",
+        app.small_art(now, cover.width()),
+        cover,
+        4.0,
+    );
     let text_left = cover.right() + 10.0;
-    let text_right = right - 2.0;
-    let painter = ui.painter().with_clip_rect(Rect::from_min_max(
-        pos2(text_left, card.top()),
-        pos2(text_right, card.bottom()),
-    ));
+    let text_right = right - 2.0 + slide.max(0.0);
+    let painter = ui.painter().with_clip_rect(
+        Rect::from_min_max(
+            pos2(text_left.max(card.left() + 4.0), card.top()),
+            pos2(right - 2.0, card.bottom()),
+        )
+        .intersect(ui.clip_rect()),
+    );
     crate::bidi::paint_line(
         &painter,
         text_left,
@@ -824,9 +868,18 @@ fn now_playing(app: &mut App, ui: &mut egui::Ui, now: &NowPlaying) {
                         ui.add_space(10.0);
                         device_row(app, ui, now);
                         ui.add_space(20.0);
+                        let cards_top = ui.cursor().top();
                         lyrics_card(app, ui, colour);
                         artist_card(app, ui, now, colour);
                         up_next_card(app, ui, colour);
+                        // The cards can always rise to the sticky bar, so the
+                        // controls scroll away under it as in Spotify and are
+                        // never left half under the bar when the cards are few.
+                        let room = screen.height() - STICKY_BAR_HEIGHT - 24.0;
+                        let used = ui.cursor().top() - cards_top;
+                        if used < room {
+                            ui.add_space(room - used);
+                        }
                     });
             });
             if song_top < screen.top() + 8.0 && sticky_bar(app, ui, now, screen, colour).clicked() {
@@ -834,6 +887,8 @@ fn now_playing(app: &mut App, ui: &mut egui::Ui, now: &NowPlaying) {
             }
         });
 }
+
+const STICKY_BAR_HEIGHT: f32 = 64.0;
 
 /// Once the song's name scrolls under the top, Spotify keeps it there in
 /// a bar of the cover's colour, with save and play and a line of progress.
@@ -846,7 +901,7 @@ fn sticky_bar(
     colour: Color32,
 ) -> egui::Response {
     let palette = app.palette;
-    let bar = Rect::from_min_size(screen.min, vec2(screen.width(), 64.0));
+    let bar = Rect::from_min_size(screen.min, vec2(screen.width(), STICKY_BAR_HEIGHT));
     let response = ui.interact(bar, Id::new("phone-player-sticky"), Sense::click());
     ui.painter().rect_filled(bar, 0.0, colour);
     let play = Rect::from_center_size(pos2(bar.right() - 36.0, bar.center().y), vec2(44.0, 44.0));
@@ -1442,10 +1497,17 @@ fn artist_card(app: &mut App, ui: &mut egui::Ui, now: &NowPlaying, colour: Color
         Icon::User,
         Some(app.backend.art()),
     );
-    // The heading reads white over a pale photo on its own shadow.
+    // The heading reads white over a pale photo on a soft shadow around
+    // it; one hard copy offset under it read as a blurred double.
     let heading = gettext(app.locale, "About the artist");
+    let soft = Color32::from_black_alpha(46);
     for (offset, colour) in [
-        (vec2(1.0, 1.0), Color32::from_black_alpha(170)),
+        (vec2(-1.0, 0.0), soft),
+        (vec2(1.0, 0.0), soft),
+        (vec2(0.0, -1.0), soft),
+        (vec2(0.0, 1.0), soft),
+        (vec2(1.0, 1.5), soft),
+        (vec2(0.0, 2.0), soft),
         (vec2(0.0, 0.0), Color32::WHITE),
     ] {
         ui.painter().text(
@@ -1922,6 +1984,74 @@ mod tests {
             "a tap beside the menu opened what was under it: {:?}",
             app.actions
         );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// A sideways swipe on the mini player changes the song, left for the
+    /// next and right for the one before, as in Spotify; a swipe up opens
+    /// the player and a short wobble does nothing.
+    #[cfg(feature = "demo")]
+    #[test]
+    fn a_swipe_on_the_mini_player_changes_the_song() {
+        let (mut app, ctx, root) = demo_phone("phone-mini-swipe");
+        for _ in 0..3 {
+            frame(&mut app, &ctx, Vec::new());
+        }
+        let shown = text_positions(&frame(&mut app, &ctx, Vec::new()));
+        let card = *shown
+            .get("Playing on Kitchen speaker")
+            .unwrap_or_else(|| panic!("no mini player: {shown:?}"));
+        // The demo's "Your top mixes" shelf runs under the mini player: a
+        // swipe on the player must not move it.
+        let shelf = shown["Downtempo Mix"];
+        assert!(
+            shelf.y > card.y,
+            "no shelf under the mini player: {shelf:?} {card:?}"
+        );
+        let from = egui::pos2(160.0, card.y);
+        type Wanted = fn(&Action) -> bool;
+        let cases: [(egui::Vec2, Wanted, &str); 4] = [
+            (vec2(-140.0, 6.0), |a| matches!(a, Action::Next), "left"),
+            (
+                vec2(140.0, -6.0),
+                |a| matches!(a, Action::Previous),
+                "right",
+            ),
+            (
+                vec2(4.0, -120.0),
+                |a| matches!(a, Action::SetPhonePlayer(true)),
+                "up",
+            ),
+            (vec2(20.0, 0.0), |_| false, "a wobble"),
+        ];
+        for (by, wanted, name) in cases {
+            app.actions.clear();
+            drag(&mut app, &ctx, from, by);
+            frame(&mut app, &ctx, Vec::new());
+            let skips = app
+                .actions
+                .iter()
+                .filter(|a| matches!(a, Action::Next | Action::Previous))
+                .count();
+            for _ in 0..30 {
+                frame(&mut app, &ctx, Vec::new());
+            }
+            let after = text_positions(&frame(&mut app, &ctx, Vec::new()))["Downtempo Mix"];
+            assert!(
+                (after.x - shelf.x).abs() < 1.0,
+                "a swipe {name} on the mini player moved the shelf under it: {shelf:?} to {after:?}"
+            );
+            if name == "a wobble" {
+                assert_eq!(skips, 0, "a wobble changed the song: {:?}", app.actions);
+            } else {
+                assert!(
+                    app.actions.iter().any(wanted),
+                    "a swipe {name} did nothing: {:?}",
+                    app.actions
+                );
+                assert!(skips <= 1, "one swipe, two skips: {:?}", app.actions);
+            }
+        }
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -2991,6 +3121,12 @@ mod tests {
         let shown = text_positions(&output);
         assert!(shown.contains_key("Up next"), "no Up next card: {shown:?}");
         assert!(shown.contains_key("Open queue"), "{shown:?}");
+        // The cards rose to the bar: the controls went away under it
+        // instead of stopping half under it.
+        assert!(
+            shown["Up next"].y < 450.0,
+            "the page stopped before the controls left: {shown:?}"
+        );
         let row = shown[&next];
         tap(&mut app, &ctx, row + vec2(4.0, 6.0));
         assert!(

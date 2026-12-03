@@ -145,7 +145,15 @@ pub fn horizontal<R>(
             input.stable_dt.min(0.1),
         )
     });
-    let mine = origin.is_some_and(|origin| state.rect.is_some_and(|rect| rect.contains(origin)));
+    // The finger must have landed on the shelf itself, not on the mini
+    // player, tab bar or a sheet drawn over it in a layer above.
+    let mine = origin.is_some_and(|origin| {
+        state.rect.is_some_and(|rect| rect.contains(origin))
+            && ui
+                .ctx()
+                .layer_id_at(origin)
+                .is_none_or(|layer| layer == ui.layer_id())
+    });
     let mut moved = false;
     if mine && axis(ui.ctx()) == Some(Axis::Horizontal) {
         state.offset -= delta.x;
