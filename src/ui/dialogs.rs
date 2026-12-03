@@ -9,25 +9,46 @@ use crate::theme;
 
 pub fn show(app: &mut App, ctx: &egui::Context) {
     let Some(dialog) = app.dialog.clone() else {
+        ctx.data_mut(|data| {
+            data.remove::<bool>(egui::Id::new(AUTOFOCUSED));
+            data.remove::<String>(egui::Id::new(ADD_QUERY));
+            data.remove::<super::widgets::PlaylistChecks>(egui::Id::new(ADD_CHECKS));
+        });
         return;
     };
     if let Dialog::CoverArt { url, shown, title } = &dialog {
         cover_art(app, ctx, url, shown.as_deref(), title);
         return;
     }
+    if super::phone::enabled() && matches!(dialog, Dialog::CreatePlaylist { .. }) {
+        phone_create_playlist(app, ctx);
+        return;
+    }
+    if let Dialog::AddToPlaylist { item } = &dialog {
+        phone_add_to_playlist(app, ctx, item);
+        return;
+    }
     let palette = app.palette;
     let locale = app.locale;
+    // 420 wide where it fits; on a phone, the screen less a margin each side,
+    // or the dialog runs off both edges.
+    let margin = if super::phone::enabled() { 20.0 } else { 24.0 };
+    let width = 420.0_f32.min(ctx.content_rect().width() - 2.0 * (16.0 + margin));
     let frame = Frame::new()
         .fill(palette.overlay)
         .stroke(Stroke::new(1.0, palette.outline))
         .corner_radius(CornerRadius::same(theme::RADIUS + 4))
-        .inner_margin(Margin::same(24))
+        .inner_margin(Margin::same(margin as i8))
         .shadow(egui::epaint::Shadow {
             offset: [0, 10],
             blur: 40,
             spread: 0,
             color: palette.shadow,
         });
+    if super::phone::enabled() {
+        // The status bar dims with the screen under the dialog.
+        super::phone::dim_top(ctx);
+    }
     let response = egui::Modal::new(egui::Id::new("dialog"))
         .frame(frame)
         .backdrop_color(egui::Color32::from_black_alpha(if palette.dark {
@@ -36,10 +57,10 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
             80
         }))
         .show(ctx, |ui| {
-            ui.set_width(420.0);
+            ui.set_width(width);
             match dialog {
                 // Drawn by cover_art above.
-                Dialog::CoverArt { .. } => {}
+                Dialog::CoverArt { .. } | Dialog::AddToPlaylist { .. } => {}
                 Dialog::PersonalAppIntro => {
                     theme::text(ui, gettext(locale, "Register Spotifast with Spotify"), theme::bold(20.0), palette.text);
                     ui.add_space(12.0);
@@ -174,6 +195,24 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                         .auto_shrink([false, true]),
                         egui::Vec2b::new(false, true),
                         |ui| {
+                            // Too narrow for two columns, as on a phone with
+                            // a keyboard: each description under its keys.
+                            if width < 420.0 {
+                                for (keys, description) in super::keys::shortcuts(locale) {
+                                    cell(ui, &keys, theme::semibold(13.0), palette.text);
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(description)
+                                                .font(theme::regular(13.5))
+                                                .color(palette.secondary),
+                                        )
+                                        .wrap()
+                                        .selectable(false),
+                                    );
+                                    ui.add_space(6.0);
+                                }
+                                return;
+                            }
                             egui::Grid::new("shortcuts")
                                 .num_columns(2)
                                 .spacing([24.0, 8.0])
@@ -310,6 +349,149 @@ fn duplicate_message(
     message.replace("{playlist}", playlist_name)
 }
 
+/// What the phone's "Add to playlist" screen holds while open: the filter
+/// and the ticks, dropped when it closes.
+const ADD_QUERY: &str = "phone-add-to-playlist-query";
+const ADD_CHECKS: &str = "phone-add-to-playlist-checks";
+
+/// Spotify's phone "Add to playlist" screen: Cancel and the title at the
+/// top, the playlists to tick (Liked Songs first), and Done at the foot.
+/// Nothing changes until Done.
+fn phone_add_to_playlist(
+    app: &mut App,
+    ctx: &egui::Context,
+    item: &crate::api::models::PlayableItem,
+) {
+    let palette = app.palette;
+    let locale = app.locale;
+    let screen = ctx.content_rect();
+    let saved = app.is_saved(item.uri()).unwrap_or(false);
+    let checks_id = egui::Id::new(ADD_CHECKS);
+    let query_id = egui::Id::new(ADD_QUERY);
+    let mut checks = ctx
+        .data(|data| data.get_temp::<super::widgets::PlaylistChecks>(checks_id))
+        .filter(|checks| checks.uri == item.uri())
+        .unwrap_or_else(|| super::widgets::PlaylistChecks::new(app, item).liked_at_open(saved));
+    let mut query = ctx
+        .data(|data| data.get_temp::<String>(query_id))
+        .unwrap_or_default();
+    super::phone::set_top_colour(ctx, palette.window);
+    let header = 56.0;
+    let foot = 88.0;
+    let mut cancel = false;
+    let mut done = false;
+    egui::Modal::new(egui::Id::new("dialog"))
+        .frame(Frame::new().fill(palette.window))
+        .backdrop_color(palette.window)
+        .show(ctx, |ui| {
+            ui.set_width(screen.width());
+            ui.set_height(screen.height());
+            let top = egui::Rect::from_min_size(screen.min, egui::vec2(screen.width(), header));
+            let title = ui.painter().layout_no_wrap(
+                gettext(locale, "Add to playlist").into_owned(),
+                theme::bold(16.0),
+                palette.text,
+            );
+            ui.painter()
+                .galley(top.center() - title.size() / 2.0, title, palette.text);
+            let cancel_rect = egui::Rect::from_min_size(
+                egui::pos2(top.left() + 8.0, top.top()),
+                egui::vec2(88.0, header),
+            );
+            cancel = ui
+                .put(
+                    cancel_rect,
+                    egui::Button::new(
+                        egui::RichText::new(gettext(locale, "Cancel"))
+                            .font(theme::semibold(15.0))
+                            .color(palette.text),
+                    )
+                    .frame(false),
+                )
+                .clicked();
+            ui.add_space(header);
+            let list = egui::Rect::from_min_max(
+                egui::pos2(screen.left() + 16.0, top.bottom()),
+                egui::pos2(screen.right() - 16.0, screen.bottom() - foot),
+            );
+            ui.scope_builder(egui::UiBuilder::new().max_rect(list), |ui| {
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        super::widgets::playlist_picker(
+                            ui,
+                            app,
+                            std::slice::from_ref(item),
+                            &mut query,
+                            Some(&mut checks),
+                        );
+                        ui.add_space(24.0);
+                    });
+            });
+            let done_rect = egui::Rect::from_center_size(
+                egui::pos2(screen.center().x, screen.bottom() - foot / 2.0),
+                egui::vec2(120.0, 48.0),
+            );
+            done = ui
+                .scope_builder(
+                    egui::UiBuilder::new().max_rect(done_rect).layout(
+                        egui::Layout::centered_and_justified(egui::Direction::LeftToRight),
+                    ),
+                    |ui| {
+                        // Spotify's big green Done.
+                        ui.add(
+                            egui::Button::new(
+                                egui::RichText::new(gettext(locale, "Done"))
+                                    .font(theme::bold(16.0))
+                                    .color(palette.on_accent),
+                            )
+                            .fill(palette.accent)
+                            .corner_radius(egui::CornerRadius::same(24))
+                            .min_size(egui::vec2(120.0, 48.0)),
+                        )
+                    },
+                )
+                .inner
+                .clicked();
+        });
+    if done {
+        if checks.toggles_liked(app.is_saved(item.uri()).unwrap_or(false)) {
+            app.actions.push(Action::ToggleSaved(item.uri().to_owned()));
+        }
+        let changes = checks.changes(app, item);
+        app.actions.extend(changes);
+    }
+    if done || cancel {
+        app.actions.push(Action::CloseDialog);
+    }
+    ctx.data_mut(|data| {
+        data.insert_temp(checks_id, checks);
+        data.insert_temp(query_id, query);
+    });
+}
+
+/// Marks that the open dialog's field has taken focus once.
+const AUTOFOCUSED: &str = "dialog-autofocused";
+
+/// Whether a dialog's field should take focus now: whenever nothing has
+/// it on a desktop, but on a phone only once per dialog, so Back puts the
+/// keyboard away for good instead of the field grabbing it again.
+fn wants_focus(ui: &egui::Ui) -> bool {
+    if ui.memory(|memory| memory.focused().is_some()) {
+        return false;
+    }
+    if !super::phone::enabled() {
+        return true;
+    }
+    let id = egui::Id::new(AUTOFOCUSED);
+    let done = ui
+        .ctx()
+        .data(|data| data.get_temp::<bool>(id))
+        .unwrap_or(false);
+    ui.ctx().data_mut(|data| data.insert_temp(id, true));
+    !done
+}
+
 fn text_field(
     ui: &mut egui::Ui,
     palette: &theme::Palette,
@@ -327,16 +509,18 @@ fn text_field(
             super::widgets::text_edit(
                 ui,
                 locale,
-                egui::TextEdit::singleline(text)
-                    .id(egui::Id::new(id))
-                    .hint_text(egui::RichText::new(hint).color(palette.dim))
-                    .font(theme::regular(14.0))
-                    .frame(egui::Frame::NONE)
-                    .desired_width(f32::INFINITY),
+                crate::ui::widgets::finger_field(
+                    egui::TextEdit::singleline(text)
+                        .id(egui::Id::new(id))
+                        .hint_text(egui::RichText::new(hint).color(palette.dim))
+                        .font(theme::regular(14.0))
+                        .frame(egui::Frame::NONE)
+                        .desired_width(f32::INFINITY),
+                ),
             )
         })
         .inner;
-    if focus && ui.memory(|memory| memory.focused().is_none()) {
+    if focus && wants_focus(ui) {
         response.request_focus();
     }
     response
@@ -429,6 +613,201 @@ fn create_playlist(app: &mut App, ui: &mut egui::Ui) {
     });
 }
 
+/// Spotify's phone names a new playlist on a screen of its own: the
+/// question in the middle, the name large under it on a line, and Cancel
+/// and Create side by side.
+fn phone_create_playlist(app: &mut App, ctx: &egui::Context) {
+    let palette = app.palette;
+    let locale = app.locale;
+    let busy = app.playlist_busy;
+    let screen = ctx.content_rect();
+    let mut create = false;
+    let mut cancel = false;
+    // The view edits a copy of the draft; changes go back to the app as an
+    // action, applied after drawing.
+    let Some(Dialog::CreatePlaylist {
+        name: draft_name,
+        public: draft_public,
+        add_uris,
+    }) = &app.dialog
+    else {
+        return;
+    };
+    let mut name = draft_name.clone();
+    let mut public = *draft_public;
+    let (draft_name, draft_public) = (name.clone(), public);
+    let add_uris = add_uris.clone();
+    // The status bar continues the screen's grey.
+    super::phone::set_top_colour(ctx, palette.surface_hover);
+    egui::Modal::new(egui::Id::new("dialog"))
+        .frame(Frame::new().fill(palette.window))
+        .backdrop_color(palette.window)
+        .show(ctx, |ui| {
+            ui.set_width(screen.width());
+            ui.set_height(screen.height());
+            super::widgets::paint_vertical_gradient(
+                ui,
+                egui::Rect::from_min_size(
+                    screen.min,
+                    egui::vec2(screen.width(), screen.height() * 0.7),
+                ),
+                palette.surface_hover,
+                palette.window,
+            );
+            // It scrolls: with the keyboard up the page can be shorter than
+            // the form, and Create and Cancel must stay in reach.
+            let mut area = egui::ScrollArea::vertical()
+                .id_salt("phone-create-playlist")
+                .auto_shrink([false, false]);
+            if super::phone::enabled() {
+                area = area.scroll_source(super::touch::vertical_source(ui.ctx()));
+            }
+            area.show(ui, |ui| {
+                let side = 24.0;
+                let inner = screen.width() - 2.0 * side;
+                // The space above shrinks before the form has to scroll.
+                ui.add_space((screen.height() * 0.26).min((screen.height() - 340.0).max(16.0)));
+                ui.vertical_centered(|ui| {
+                    ui.set_width(inner);
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(gettext(locale, "Give your playlist a name"))
+                                .font(theme::bold(22.0))
+                                .color(palette.text),
+                        )
+                        .wrap(),
+                    );
+                });
+                ui.add_space(28.0);
+                let field = ui
+                    .horizontal(|ui| {
+                        ui.add_space(side);
+                        super::widgets::text_edit(
+                            ui,
+                            locale,
+                            egui::TextEdit::singleline(&mut name)
+                                .id(egui::Id::new("playlist-name"))
+                                .hint_text(
+                                    egui::RichText::new(gettext(locale, "My playlist"))
+                                        .font(theme::bold(30.0))
+                                        .color(palette.dim),
+                                )
+                                .font(theme::bold(30.0))
+                                .horizontal_align(egui::Align::Center)
+                                .frame(Frame::NONE)
+                                .desired_width(inner),
+                        )
+                    })
+                    .inner;
+                if wants_focus(ui) {
+                    // The suggested name, filled in when the screen opened,
+                    // starts chosen so a word typed replaces it.
+                    if !name.is_empty() {
+                        let id = egui::Id::new("playlist-name");
+                        let mut state =
+                            egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
+                        state
+                            .cursor
+                            .set_char_range(Some(egui::text::CCursorRange::two(
+                                egui::text::CCursor::new(0),
+                                egui::text::CCursor::new(name.chars().count()),
+                            )));
+                        state.store(ui.ctx(), id);
+                    }
+                    field.request_focus();
+                }
+                ui.painter().hline(
+                    screen.left() + side..=screen.right() - side,
+                    field.rect.bottom() + 6.0,
+                    egui::Stroke::new(1.0, palette.secondary),
+                );
+                ui.add_space(24.0);
+                // The switch and its words, centred together.
+                let label = gettext(locale, "Public playlist");
+                let words = ui
+                    .painter()
+                    .layout_no_wrap(label.to_string(), theme::regular(14.0), palette.text)
+                    .size()
+                    .x;
+                ui.horizontal(|ui| {
+                    ui.add_space(((screen.width() - words - 52.0) / 2.0).max(side));
+                    super::widgets::switch(ui, &palette, &label, &mut public);
+                    theme::text(ui, label.as_ref(), theme::regular(14.0), palette.text);
+                });
+                if !add_uris.is_empty() {
+                    ui.add_space(8.0);
+                    let count = add_uris.len();
+                    ui.vertical_centered(|ui| {
+                        theme::text(
+                            ui,
+                            ngettext(
+                                locale,
+                                // Translators: {count} is the number of songs.
+                                "{count} song will be added.",
+                                "{count} songs will be added.",
+                                count as u32,
+                            )
+                            .replace("{count}", &count.to_string()),
+                            theme::regular(13.0),
+                            palette.secondary,
+                        );
+                    });
+                }
+                ui.add_space(32.0);
+                create =
+                    field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+                if busy {
+                    ui.vertical_centered(|ui| theme::spinner(ui, 22.0, palette.accent));
+                    return;
+                }
+                // Held to one row: a layout in a column fills the height left.
+                ui.allocate_ui(egui::vec2(screen.width(), 44.0), |ui| {
+                    ui.columns(2, |columns| {
+                        columns[0].with_layout(
+                            egui::Layout::right_to_left(egui::Align::Center),
+                            |ui| {
+                                ui.add_space(6.0);
+                                cancel = theme::pill_button(
+                                    ui,
+                                    &palette,
+                                    &gettext(locale, "Cancel"),
+                                    false,
+                                )
+                                .clicked();
+                            },
+                        );
+                        columns[1].with_layout(
+                            egui::Layout::left_to_right(egui::Align::Center),
+                            |ui| {
+                                ui.add_space(6.0);
+                                create |= theme::pill_button(
+                                    ui,
+                                    &palette,
+                                    &gettext(locale, "Create"),
+                                    true,
+                                )
+                                .clicked();
+                            },
+                        );
+                    });
+                });
+            });
+        });
+    if cancel {
+        app.actions.push(Action::CloseDialog);
+        return;
+    }
+    if create && !busy && !name.trim().is_empty() {
+        app.actions.push(Action::CreatePlaylist {
+            name: name.trim().to_string(),
+            public,
+            add_uris,
+        });
+    } else if name != draft_name || public != draft_public {
+        app.actions.push(Action::PlaylistDraft { name, public });
+    }
+}
+
 fn edit_playlist(app: &mut App, ui: &mut egui::Ui) {
     let existing_image = if let Some(Dialog::EditPlaylist { id, .. }) = &app.dialog {
         app.library
@@ -495,7 +874,15 @@ fn edit_playlist(app: &mut App, ui: &mut egui::Ui) {
                             palette.secondary,
                         );
                     } else {
-                        if theme::pill_button(ui, &palette, &gettext(locale, "Change cover"), false)
+                        // Android has no image picker here yet; the button
+                        // would do nothing.
+                        if !cfg!(target_os = "android")
+                            && theme::pill_button(
+                                ui,
+                                &palette,
+                                &gettext(locale, "Change cover"),
+                                false,
+                            )
                             .clicked()
                         {
                             app.actions.push(Action::ChoosePlaylistCover(id.clone()));

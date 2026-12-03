@@ -1592,8 +1592,10 @@ impl eframe::App for Shell {
         false
     }
 
-    #[cfg(feature = "demo")]
-    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        // Every build: a desktop touch screen's mouse drags need it.
+        spotifast::ui::hold_switching_press(ctx, raw_input);
+        #[cfg(feature = "demo")]
         if let Some(drag) = self.drag.as_mut() {
             // The script owns the pointer: drop whatever the real one did.
             raw_input.events.retain(|event| {

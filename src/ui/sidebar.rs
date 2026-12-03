@@ -1,5 +1,6 @@
 //! The left panel: navigation and Your Library.
 
+use super::widgets::PhoneSheet as _;
 use egui::{Align, CornerRadius, Frame, Layout, Margin, Rect, Sense, Vec2, pos2, vec2};
 
 use crate::api::models::pick_image;
@@ -89,6 +90,17 @@ fn cover_play_button(
         ui.id().with(("library-cover-play", index)),
         Sense::click(),
     );
+    let playing_label = if playing {
+        // Translators: The play button on a Library card. {name} is the playlist, album, artist, or podcast.
+        gettext(app.locale, "Pause {name}")
+    } else {
+        // Translators: The play button on a Library card. {name} is the playlist, album, artist, or podcast.
+        gettext(app.locale, "Play {name}")
+    }
+    .replace("{name}", &entry.name);
+    play.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, true, playing_label.clone())
+    });
     let play_hover = play.hovered();
     if play_hover || parent.hovered() {
         let radius = if entry.round {
@@ -165,6 +177,11 @@ fn grid_play_button(
     let Some(uri) = entry_play_uri(app, entry) else {
         return false;
     };
+    // A finger has no hover to show the button first, so the phone's grid
+    // has none, as Spotify's has none: a tap anywhere opens the card.
+    if super::phone::enabled() {
+        return false;
+    }
     let rect = grid_play_rect(cover_rect);
     let size = rect.width();
     let button = ui.interact(rect, ui.id().with("library-grid-play"), Sense::click());
@@ -296,6 +313,16 @@ fn finish_entry_interaction(
     crate::autoscroll::row(ui, response);
 }
 
+/// The phone's round cross before the chips that clears the filter.
+fn clear_chip(ui: &mut egui::Ui, palette: &theme::Palette, label: &str) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(32.0, 32.0), egui::Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
+    ui.painter()
+        .circle_filled(rect.center(), 16.0, palette.surface_hover);
+    theme::paint_icon(ui, Icon::X, rect, 16.0, palette.text);
+    response
+}
+
 fn liked_entry(app: &App) -> Entry {
     let subtitle = match app.library.liked.total {
         Some(total) => app.locale.liked_song_count(total),
@@ -347,7 +374,20 @@ pub(crate) fn selected_sort(app: &App, shelf: Filter) -> LibrarySort {
 }
 
 /// Offer only the sort modes supported by this shelf and queue the selected change.
-fn sort_menu(app: &mut App, ui: &mut egui::Ui, shelf: Filter, selected: LibrarySort) {
+/// Switches Your Library between rows and a grid of covers.
+fn grid_button(app: &mut App, ui: &mut egui::Ui, size: f32, colour: egui::Color32) {
+    let grid = app.settings.sidebar_grid;
+    let (icon, label) = if grid {
+        (Icon::LayoutList, gettext(app.locale, "Show as list"))
+    } else {
+        (Icon::LayoutGrid, gettext(app.locale, "Show as grid"))
+    };
+    if theme::icon_button(ui, icon, size, colour, app.palette.text, &label).clicked() {
+        app.actions.push(Action::SetLibraryGrid(!grid));
+    }
+}
+
+fn sort_menu(app: &mut App, ui: &mut egui::Ui, shelf: Filter, selected: LibrarySort, phone: bool) {
     let locale = app.locale;
     let labels = [
         (LibrarySort::Library, gettext(locale, "Library order")),
@@ -371,19 +411,46 @@ fn sort_menu(app: &mut App, ui: &mut egui::Ui, shelf: Filter, selected: LibraryS
         .find(|(sort, _)| *sort == selected)
         .expect("sort label")
         .1;
-    let response = ui.add(
-        egui::Button::image_and_text(
-            Icon::ChevronDown.image(app.palette.text, 15.0),
-            egui::RichText::new(label.as_ref()).font(theme::medium(13.0)),
+    // The phone's is Spotify's: arrows and the order's name, bare.
+    let response = if phone {
+        ui.add(
+            egui::Button::image_and_text(
+                Icon::ArrowDownUp.image(app.palette.text, 16.0),
+                egui::RichText::new(label.as_ref()).font(theme::semibold(13.0)),
+            )
+            .frame(false)
+            .min_size(vec2(0.0, 32.0)),
         )
-        .wrap()
-        .fill(app.palette.surface)
-        .corner_radius(12)
-        .min_size(vec2(0.0, 28.0)),
-    );
+    } else {
+        ui.add(
+            egui::Button::image_and_text(
+                Icon::ChevronDown.image(app.palette.text, 15.0),
+                egui::RichText::new(label.as_ref()).font(theme::medium(13.0)),
+            )
+            .wrap()
+            .fill(app.palette.surface)
+            .corner_radius(12)
+            .min_size(vec2(0.0, 28.0)),
+        )
+    };
     egui::Popup::menu(&response)
         .frame(super::widgets::menu_frame(&app.palette))
-        .show(|ui| {
+        .phone_sheet(&app.palette)
+        .show_sheet(|ui| {
+            if phone {
+                super::widgets::menu_width(ui, 0.0, 0.0);
+                super::widgets::sheet_title(ui, &app.palette, &gettext(locale, "Sort by"));
+                for (sort, label) in &labels {
+                    if !sort_offered(app, shelf, *sort) {
+                        continue;
+                    }
+                    if super::widgets::sheet_choice(ui, &app.palette, label, *sort == selected) {
+                        app.actions
+                            .push(Action::SetLibrarySort { shelf, sort: *sort });
+                    }
+                }
+                return;
+            }
             let width = labels
                 .iter()
                 .map(|(_, label)| {
@@ -396,10 +463,7 @@ fn sort_menu(app: &mut App, ui: &mut egui::Ui, shelf: Filter, selected: LibraryS
                 + 52.0;
             ui.set_width(width.min(ui.ctx().content_rect().width() - 24.0));
             for (sort, label) in &labels {
-                if !sort.supports(shelf)
-                    || (*sort == LibrarySort::Library && shelf == Filter::Playlists)
-                    || (*sort == LibrarySort::Local && app.settings.sidebar_order.is_empty())
-                {
+                if !sort_offered(app, shelf, *sort) {
                     continue;
                 }
                 if super::widgets::menu_item(
@@ -413,6 +477,14 @@ fn sort_menu(app: &mut App, ui: &mut egui::Ui, shelf: Filter, selected: LibraryS
                 }
             }
         });
+}
+
+/// Whether a shelf offers an order: some orders mean nothing on a shelf,
+/// and a local order needs one saved first.
+fn sort_offered(app: &App, shelf: Filter, sort: LibrarySort) -> bool {
+    sort.supports(shelf)
+        && !(sort == LibrarySort::Library && shelf == Filter::Playlists)
+        && !(sort == LibrarySort::Local && app.settings.sidebar_order.is_empty())
 }
 
 fn saved_time(value: Option<&str>) -> Option<i64> {
@@ -537,6 +609,9 @@ fn permute<T>(entries: &mut [T], order: &[usize]) {
     }
 }
 
+/// Temp data key: whether the library's search field is showing.
+pub const LIBRARY_SEARCH_SHOWN_ID: &str = "sidebar-show-search";
+
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
     let expanded_art = has_expanded_art(app);
@@ -574,7 +649,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         if let Some(rect) = art_rect.filter(|_| !floating_art) {
             reserve_expanded_art(ui, rect);
         }
-        contents(app, ui, art_rect.filter(|_| floating_art));
+        contents(app, ui, art_rect.filter(|_| floating_art), false);
         if let Some(rect) = art_rect {
             if floating_art {
                 paint_grid_art_mask(app, ui, rect);
@@ -715,7 +790,15 @@ fn paint_expanded_art(app: &mut App, ui: &mut egui::Ui, rect: Rect) {
 /// playlists the account does not own and folders left empty, with counts
 /// reflecting the visible rows. Text search stays flat so matches in
 /// collapsed folders remain reachable. Liked Songs belongs to the account.
-fn playlist_rows(app: &App, sort: LibrarySort, needle: &str, entries: &mut Vec<Entry>) {
+/// The library's playlists; `by_you` keeps only the account's own, as the
+/// Playlists view's chip asks (never under All, which shows everything).
+fn playlist_rows(
+    app: &App,
+    sort: LibrarySort,
+    needle: &str,
+    by_you: bool,
+    entries: &mut Vec<Entry>,
+) {
     let liked = liked_entry(app);
     if needle.is_empty() || liked.name.to_lowercase().contains(needle) {
         entries.push(liked);
@@ -732,10 +815,10 @@ fn playlist_rows(app: &App, sort: LibrarySort, needle: &str, entries: &mut Vec<E
         _ => false,
     };
     if folders && needle.is_empty() {
-        folder_rows(app, user_id.unwrap_or(""), entries);
+        folder_rows(app, user_id.unwrap_or(""), by_you, entries);
     } else if let Some(playlists) = app.library.playlists.get() {
         for (index, playlist) in playlists.iter().enumerate() {
-            if app.settings.library_by_you && !user_id.is_some_and(|id| playlist.owned_by(id)) {
+            if by_you && !user_id.is_some_and(|id| playlist.owned_by(id)) {
                 continue;
             }
             if !needle.is_empty() && !playlist.name.to_lowercase().contains(needle) {
@@ -757,7 +840,7 @@ fn playlist_rows(app: &App, sort: LibrarySort, needle: &str, entries: &mut Vec<E
 /// Playlist rows in account order, including collapsible folders (#95).
 /// With the By You filter only owned playlists are shown; folders left
 /// empty are hidden and their counts reflect the visible rows.
-fn folder_rows(app: &App, user_id: &str, entries: &mut Vec<Entry>) {
+fn folder_rows(app: &App, user_id: &str, by_you: bool, entries: &mut Vec<Entry>) {
     use crate::player::RootlistEntry;
     let Some(playlists) = app.library.playlists.get() else {
         return;
@@ -767,7 +850,6 @@ fn folder_rows(app: &App, user_id: &str, entries: &mut Vec<Entry>) {
         .enumerate()
         .map(|(index, playlist)| (playlist.uri.as_str(), (index, playlist)))
         .collect();
-    let by_you = app.settings.library_by_you;
     let owner = app.user_id().filter(|id| !id.is_empty());
     let visible = |playlist: &crate::api::models::Playlist| {
         !by_you || owner.is_some_and(|id| playlist.owned_by(id))
@@ -962,7 +1044,11 @@ struct EntryArt {
 impl EntryArt {
     fn of(app: &App) -> Self {
         Self {
-            row: app.art_px(ROW_ART),
+            row: app.art_px(if super::phone::enabled() {
+                PHONE_ROW_ART
+            } else {
+                ROW_ART
+            }),
             grid: app.art_px(super::widgets::CARD_ART),
         }
     }
@@ -1031,46 +1117,83 @@ fn nav_row(
 
 /// Draw Library navigation, shelf controls, search, and the visible rows.
 /// Playlist ownership and text filters are applied before ordering and pin placement.
-fn contents(app: &mut App, ui: &mut egui::Ui, grid_art: Option<Rect>) {
+/// Your Library as the phone's page of its own: the sidebar's filters, sort
+/// and list, under a large heading and the account's avatar, without the
+/// Home and Search rows the phone's tabs replace.
+pub(crate) fn library_page(app: &mut App, ui: &mut egui::Ui) {
+    contents(app, ui, None, true);
+}
+
+fn contents(app: &mut App, ui: &mut egui::Ui, grid_art: Option<Rect>, phone: bool) {
     let palette = app.palette;
     let page = app.page().clone();
     let locale = app.locale;
+    // Finger-sized on the phone.
+    let header_icon = if phone { 26.0 } else { 16.0 };
+    let header_colour = if phone {
+        palette.text
+    } else {
+        palette.secondary
+    };
     ui.add_space(4.0);
-    if nav_row(
-        ui,
-        &palette,
-        Icon::House,
-        &gettext(locale, "Home"),
-        page == Page::Home,
-    )
-    .clicked()
-    {
-        app.actions.push(Action::Open(Page::Home));
+    if !phone {
+        if nav_row(
+            ui,
+            &palette,
+            Icon::House,
+            &gettext(locale, "Home"),
+            page == Page::Home,
+        )
+        .clicked()
+        {
+            app.actions.push(Action::Open(Page::Home));
+        }
+        if nav_row(
+            ui,
+            &palette,
+            Icon::Search,
+            &gettext(locale, "Search"),
+            page == Page::Search,
+        )
+        .clicked()
+        {
+            app.actions.push(Action::FocusSearch);
+        }
+        ui.add_space(10.0);
+        ui.painter().hline(
+            ui.max_rect().x_range().shrink(4.0),
+            ui.cursor().top(),
+            egui::Stroke::new(1.0, palette.outline),
+        );
+        ui.add_space(10.0);
     }
-    if nav_row(
-        ui,
-        &palette,
-        Icon::Search,
-        &gettext(locale, "Search"),
-        page == Page::Search,
-    )
-    .clicked()
-    {
-        app.actions.push(Action::FocusSearch);
-    }
-    ui.add_space(10.0);
-    ui.painter().hline(
-        ui.max_rect().x_range().shrink(4.0),
-        ui.cursor().top(),
-        egui::Stroke::new(1.0, palette.outline),
-    );
-    ui.add_space(10.0);
 
     let filter_id = egui::Id::new("sidebar-filter");
+    let all_id = egui::Id::new("sidebar-filter-all");
+    // A new window (Android remakes it) forgets egui's memory: the shelf
+    // comes back with the place saved for it, never another shelf's place.
+    if phone
+        && ui.data(|data| data.get_temp::<Filter>(filter_id)).is_none()
+        && let Some((shelf, everything)) = app
+            .restore_scroll
+            .as_ref()
+            .and_then(|(key, _)| library_shelf_of(key))
+    {
+        ui.data_mut(|data| {
+            data.insert_temp(filter_id, shelf);
+            data.insert_temp(all_id, everything);
+        });
+    }
     let mut filter = ui
         .data(|data| data.get_temp::<Filter>(filter_id))
         .unwrap_or_default();
-    let show_search_id = egui::Id::new("sidebar-show-search");
+    // The phone opens on everything at once, as Spotify does: no chip is
+    // chosen until a tap narrows the list to one kind.
+    let mut all = phone
+        && ui
+            .data(|data| data.get_temp::<bool>(all_id))
+            .unwrap_or(true);
+    let show_search_id = egui::Id::new(LIBRARY_SEARCH_SHOWN_ID);
     let mut show_search = ui
         .data(|data| data.get_temp::<bool>(show_search_id))
         .unwrap_or(false);
@@ -1078,42 +1201,42 @@ fn contents(app: &mut App, ui: &mut egui::Ui, grid_art: Option<Rect>) {
     let mut focus_search = false;
 
     ui.horizontal(|ui| {
-        ui.add_space(6.0);
-        theme::icon(ui, Icon::Library, 22.0, palette.secondary);
-        ui.add_space(2.0);
+        if phone {
+            super::topbar::account_button(app, ui);
+            ui.add_space(4.0);
+        } else {
+            ui.add_space(6.0);
+            theme::icon(ui, Icon::Library, 22.0, palette.secondary);
+            ui.add_space(2.0);
+        }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
-            if theme::icon_button(
-                ui,
-                Icon::PanelLeft,
-                16.0,
-                palette.secondary,
-                palette.text,
-                super::keys::platform_shortcut(
-                    &gettext(locale, "Hide sidebar (Ctrl+B)"),
-                    &gettext(locale, "Hide sidebar (Cmd+B)"),
-                ),
-            )
-            .clicked()
+            if !phone
+                && theme::icon_button(
+                    ui,
+                    Icon::PanelLeft,
+                    header_icon,
+                    header_colour,
+                    palette.text,
+                    super::keys::platform_shortcut(
+                        &gettext(locale, "Hide sidebar (Ctrl+B)"),
+                        &gettext(locale, "Hide sidebar (Cmd+B)"),
+                    ),
+                )
+                .clicked()
             {
                 app.actions.push(Action::ToggleSidebar);
             }
-            let grid = app.settings.sidebar_grid;
-            let (icon, label) = if grid {
-                (Icon::LayoutList, gettext(locale, "Show as list"))
-            } else {
-                (Icon::LayoutGrid, gettext(locale, "Show as grid"))
-            };
-            if theme::icon_button(ui, icon, 16.0, palette.secondary, palette.text, &label).clicked()
-            {
-                app.actions.push(Action::SetLibraryGrid(!grid));
+            // The phone keeps this beside the sort, as Spotify does.
+            if !phone {
+                grid_button(app, ui, header_icon, header_colour);
             }
             // One item never deserved a menu: the plus creates directly.
             if theme::icon_button(
                 ui,
                 Icon::Plus,
-                16.0,
-                palette.secondary,
+                header_icon,
+                header_colour,
                 palette.text,
                 &gettext(locale, "Create a playlist"),
             )
@@ -1128,8 +1251,8 @@ fn contents(app: &mut App, ui: &mut egui::Ui, grid_art: Option<Rect>) {
             if theme::icon_button(
                 ui,
                 Icon::Search,
-                16.0,
-                palette.secondary,
+                header_icon,
+                header_colour,
                 palette.text,
                 &gettext(locale, "Search Your Library"),
             )
@@ -1147,9 +1270,18 @@ fn contents(app: &mut App, ui: &mut egui::Ui, grid_art: Option<Rect>) {
             // to them in the narrowest sidebar, where the icon still names
             // the section.
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                let heading = gettext(locale, "Library");
+                let heading = if phone {
+                    gettext(locale, "Your Library")
+                } else {
+                    gettext(locale, "Library")
+                };
                 let room = ui.available_width() - 6.0;
-                let fits = [15.0, 14.0, 13.0].into_iter().find(|&size| {
+                let sizes: &[f32] = if phone {
+                    &[24.0, 21.0, 18.0]
+                } else {
+                    &[15.0, 14.0, 13.0]
+                };
+                let fits = sizes.iter().copied().find(|&size| {
                     ui.painter()
                         .layout_no_wrap(heading.to_string(), theme::bold(size), palette.text)
                         .size()
@@ -1164,24 +1296,69 @@ fn contents(app: &mut App, ui: &mut egui::Ui, grid_art: Option<Rect>) {
     });
     ui.add_space(6.0);
 
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+    if phone {
+        ui.add_space(6.0);
+    }
+    let chips = |ui: &mut egui::Ui| {
+        ui.spacing_mut().item_spacing = vec2(if phone { 8.0 } else { 6.0 }, 6.0);
+        if phone && !all && clear_chip(ui, &palette, &gettext(locale, "Clear filter")).clicked() {
+            all = true;
+        }
         for (value, label) in [
             (Filter::Playlists, gettext(locale, "Playlists")),
             (Filter::Albums, gettext(locale, "Albums")),
             (Filter::Artists, gettext(locale, "Artists")),
             (Filter::Podcasts, gettext(locale, "Podcasts")),
         ] {
-            if theme::soft_button(ui, &palette, None, &label, filter == value).clicked() {
+            let on = !all && filter == value;
+            let response = if phone {
+                super::phone::chip(ui, &palette, &label, on)
+            } else {
+                theme::soft_button(ui, &palette, None, &label, on)
+            };
+            if response.clicked() {
+                // A second tap on the chosen chip shows everything again.
+                all = phone && on;
                 filter = value;
             }
         }
-    });
+        if phone && !all && filter == Filter::Playlists {
+            // Translators: Library filter for playlists created by the signed-in user.
+            let label = gettext(locale, "By You");
+            let by_you = app.settings.library_by_you;
+            if super::phone::chip(ui, &palette, &label, by_you).clicked() {
+                app.actions.push(Action::SetLibraryByYou(!by_you));
+            }
+        }
+    };
+    // The phone's chips scroll in one row, as Spotify's do.
+    if phone {
+        super::touch::horizontal(
+            ui,
+            "library-chips",
+            egui::ScrollArea::horizontal()
+                .id_salt("library-chips")
+                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden),
+            true,
+            |ui| ui.horizontal(chips),
+        );
+    } else {
+        ui.horizontal_wrapped(chips);
+    }
+    if all {
+        // Everything takes the playlists' order.
+        filter = Filter::Playlists;
+    }
     let sort = selected_sort(app, filter);
-    ui.add_space(4.0);
+    ui.add_space(if phone { 12.0 } else { 4.0 });
     ui.horizontal_wrapped(|ui| {
-        sort_menu(app, ui, filter, sort);
-        if filter == Filter::Playlists {
+        sort_menu(app, ui, filter, sort, phone);
+        if phone {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.add_space(4.0);
+                grid_button(app, ui, 20.0, palette.text);
+            });
+        } else if filter == Filter::Playlists {
             // Translators: Library filter for playlists created by the signed-in user.
             let label = gettext(locale, "By You");
             let by_you = app.settings.library_by_you;
@@ -1201,6 +1378,7 @@ fn contents(app: &mut App, ui: &mut egui::Ui, grid_art: Option<Rect>) {
     });
     ui.data_mut(|data| {
         data.insert_temp(filter_id, filter);
+        data.insert_temp(all_id, all);
         data.insert_temp(show_search_id, show_search);
     });
     if show_search {
@@ -1220,35 +1398,53 @@ fn contents(app: &mut App, ui: &mut egui::Ui, grid_art: Option<Rect>) {
     }
     ui.add_space(6.0);
 
-    // Make sure the selected shelf is loading.
-    match filter {
-        Filter::Playlists => {}
-        Filter::Albums => {
-            if !app.library.albums.loading
-                && app.library.albums.error.is_none()
-                && (!app.library.albums.loaded_once
-                    || (sort != LibrarySort::Library && app.library.albums.can_load_more()))
-            {
-                app.actions.push(Action::LoadMore(Page::Albums));
+    // Make sure the selected shelf is loading; the phone's everything list
+    // loads every shelf, and all of each so the mix is whole.
+    let shelves: &[Filter] = if all {
+        &[Filter::Albums, Filter::Artists, Filter::Podcasts]
+    } else {
+        std::slice::from_ref(&filter)
+    };
+    for shelf in shelves {
+        let (page, loading, failed, loaded_once, more) = match shelf {
+            Filter::Playlists => continue,
+            Filter::Albums => {
+                let list = &app.library.albums;
+                let state = (list.loading, list.error.is_some(), list.loaded_once);
+                (
+                    Page::Albums,
+                    state.0,
+                    state.1,
+                    state.2,
+                    list.can_load_more(),
+                )
             }
-        }
-        Filter::Artists => {
-            if !app.library.artists.loading
-                && app.library.artists.error.is_none()
-                && (!app.library.artists.loaded_once
-                    || (sort != LibrarySort::Library && app.library.artists.can_load_more()))
-            {
-                app.actions.push(Action::LoadMore(Page::Artists));
+            Filter::Artists => {
+                let list = &app.library.artists;
+                let state = (list.loading, list.error.is_some(), list.loaded_once);
+                (
+                    Page::Artists,
+                    state.0,
+                    state.1,
+                    state.2,
+                    list.can_load_more(),
+                )
             }
-        }
-        Filter::Podcasts => {
-            if !app.library.shows.loading
-                && app.library.shows.error.is_none()
-                && (!app.library.shows.loaded_once
-                    || (sort != LibrarySort::Library && app.library.shows.can_load_more()))
-            {
-                app.actions.push(Action::LoadMore(Page::Podcasts));
+            Filter::Podcasts => {
+                let list = &app.library.shows;
+                let state = (list.loading, list.error.is_some(), list.loaded_once);
+                (
+                    Page::Podcasts,
+                    state.0,
+                    state.1,
+                    state.2,
+                    list.can_load_more(),
+                )
             }
+        };
+        if !loading && !failed && (!loaded_once || ((all || sort != LibrarySort::Library) && more))
+        {
+            app.actions.push(Action::LoadMore(page));
         }
     }
 
@@ -1258,123 +1454,188 @@ fn contents(app: &mut App, ui: &mut egui::Ui, grid_art: Option<Rect>) {
     let mut loading = false;
     let mut error: Option<String> = None;
     let mut more_page: Option<Page> = None;
-    match filter {
-        Filter::Playlists => {
-            playlist_rows(app, sort, &needle, &mut entries);
-            match &app.library.playlists {
-                Loadable::Loaded(_) => {}
-                Loadable::Loading | Loadable::NotLoaded => loading = true,
-                Loadable::Failed(message) => error = Some(message.clone()),
-            }
-        }
-        Filter::Albums => {
-            for saved in &app.library.albums.items {
-                let album = &saved.album;
-                if !needle.is_empty()
-                    && !album.name.to_lowercase().contains(&needle)
-                    && !album
-                        .artists
-                        .iter()
-                        .any(|a| a.name.to_lowercase().contains(&needle))
-                {
-                    continue;
-                }
-                let artists = crate::api::models::join_names(
-                    album.artists.iter().map(|artist| artist.name.as_str()),
+    // Under All, a shelf that failed says so on its own and retries alone,
+    // keeping what it and the others loaded.
+    let mut shelf_errors: Vec<(Page, String)> = Vec::new();
+    // Under All, a shelf still on its way: a search may yet match in it.
+    let mut shelf_pending = false;
+    let kinds: &[Filter] = if all {
+        &[
+            Filter::Playlists,
+            Filter::Albums,
+            Filter::Artists,
+            Filter::Podcasts,
+        ]
+    } else {
+        std::slice::from_ref(&filter)
+    };
+    let mut playlist_count = 0;
+    for &shelf in kinds {
+        match shelf {
+            Filter::Playlists => {
+                playlist_rows(
+                    app,
+                    sort,
+                    &needle,
+                    app.settings.library_by_you && !all,
+                    &mut entries,
                 );
-                entries.push(Entry {
-                    image: pick_image(&album.images, art.row).map(str::to_string),
-                    grid_image: pick_image(&album.images, art.grid).map(str::to_string),
-                    name: album.name.clone(),
-                    subtitle: format!("{} • {artists}", app.album_kind_label(album)),
-                    grid_subtitle: artists,
-                    page: Page::Album(album.id.clone()),
-                    uri: album.uri.clone(),
-                    round: false,
-                    liked: false,
-                    owned: false,
-                    editable: false,
-                    playlist_index: None,
-                    folder: None,
-                    depth: 0,
-                    added_at: saved_time(saved.added_at.as_deref()),
-                });
-            }
-            loading = app.library.albums.loading && app.library.albums.items.is_empty();
-            error = app.library.albums.error.clone();
-            if app.library.albums.error.is_none() && app.library.albums.can_load_more() {
-                more_page = Some(Page::Albums);
-            }
-        }
-        Filter::Artists => {
-            for artist in &app.library.artists.items {
-                if !needle.is_empty() && !artist.name.to_lowercase().contains(&needle) {
-                    continue;
+                playlist_count = entries.len();
+                match &app.library.playlists {
+                    Loadable::Loaded(_) => {}
+                    Loadable::Loading | Loadable::NotLoaded => loading = true,
+                    Loadable::Failed(message) => error = Some(message.clone()),
                 }
-                entries.push(Entry {
-                    image: pick_image(&artist.images, art.row).map(str::to_string),
-                    grid_image: pick_image(&artist.images, art.grid).map(str::to_string),
-                    name: artist.name.clone(),
-                    subtitle: gettext(locale, "Artist").into_owned(),
-                    grid_subtitle: String::new(),
-                    page: Page::Artist(artist.id.clone()),
-                    uri: artist.uri.clone(),
-                    round: true,
-                    liked: false,
-                    owned: false,
-                    editable: false,
-                    playlist_index: None,
-                    folder: None,
-                    depth: 0,
-                    added_at: None,
-                });
             }
-            loading = app.library.artists.loading && app.library.artists.items.is_empty();
-            error = app.library.artists.error.clone();
-            if app.library.artists.error.is_none() && app.library.artists.can_load_more() {
-                more_page = Some(Page::Artists);
-            }
-        }
-        Filter::Podcasts => {
-            for saved in &app.library.shows.items {
-                let show = &saved.show;
-                // Audiobooks arrive as shows, but librespot can't play them.
-                if app.audiobook_shows.contains(&show.uri) {
-                    continue;
+            Filter::Albums => {
+                for saved in &app.library.albums.items {
+                    let album = &saved.album;
+                    if !needle.is_empty()
+                        && !album.name.to_lowercase().contains(&needle)
+                        && !album
+                            .artists
+                            .iter()
+                            .any(|a| a.name.to_lowercase().contains(&needle))
+                    {
+                        continue;
+                    }
+                    let artists = crate::api::models::join_names(
+                        album.artists.iter().map(|artist| artist.name.as_str()),
+                    );
+                    entries.push(Entry {
+                        image: pick_image(&album.images, art.row).map(str::to_string),
+                        grid_image: pick_image(&album.images, art.grid).map(str::to_string),
+                        name: album.name.clone(),
+                        subtitle: format!("{} • {artists}", app.album_kind_label(album)),
+                        grid_subtitle: artists,
+                        page: Page::Album(album.id.clone()),
+                        uri: album.uri.clone(),
+                        round: false,
+                        liked: false,
+                        owned: false,
+                        editable: false,
+                        playlist_index: None,
+                        folder: None,
+                        depth: 0,
+                        added_at: saved_time(saved.added_at.as_deref()),
+                    });
                 }
-                if !needle.is_empty() && !show.name.to_lowercase().contains(&needle) {
-                    continue;
+                if all {
+                    if let Some(message) = &app.library.albums.error {
+                        shelf_errors.push((Page::Albums, message.clone()));
+                    } else if app.library.albums.loading
+                        || !app.library.albums.loaded_once
+                        || app.library.albums.can_load_more()
+                    {
+                        shelf_pending = true;
+                    }
+                } else {
+                    loading = app.library.albums.loading && app.library.albums.items.is_empty();
+                    error = app.library.albums.error.clone();
+                    if app.library.albums.error.is_none() && app.library.albums.can_load_more() {
+                        more_page = Some(Page::Albums);
+                    }
                 }
-                entries.push(Entry {
-                    image: pick_image(&show.images, art.row).map(str::to_string),
-                    grid_image: pick_image(&show.images, art.grid).map(str::to_string),
-                    name: show.name.clone(),
-                    // Translators: {publisher} is the podcast's publisher.
-                    subtitle: gettext(locale, "Podcast • {publisher}")
-                        .replace("{publisher}", &show.publisher),
-                    grid_subtitle: show.publisher.clone(),
-                    page: Page::Show(show.id.clone()),
-                    uri: show.uri.clone(),
-                    round: false,
-                    liked: false,
-                    owned: false,
-                    editable: false,
-                    playlist_index: None,
-                    folder: None,
-                    depth: 0,
-                    added_at: saved_time(saved.added_at.as_deref()),
-                });
             }
-            loading = app.library.shows.loading && app.library.shows.items.is_empty();
-            error = app.library.shows.error.clone();
-            if app.library.shows.error.is_none() && app.library.shows.can_load_more() {
-                more_page = Some(Page::Podcasts);
+            Filter::Artists => {
+                for artist in &app.library.artists.items {
+                    if !needle.is_empty() && !artist.name.to_lowercase().contains(&needle) {
+                        continue;
+                    }
+                    entries.push(Entry {
+                        image: pick_image(&artist.images, art.row).map(str::to_string),
+                        grid_image: pick_image(&artist.images, art.grid).map(str::to_string),
+                        name: artist.name.clone(),
+                        subtitle: gettext(locale, "Artist").into_owned(),
+                        grid_subtitle: String::new(),
+                        page: Page::Artist(artist.id.clone()),
+                        uri: artist.uri.clone(),
+                        round: true,
+                        liked: false,
+                        owned: false,
+                        editable: false,
+                        playlist_index: None,
+                        folder: None,
+                        depth: 0,
+                        added_at: None,
+                    });
+                }
+                if all {
+                    if let Some(message) = &app.library.artists.error {
+                        shelf_errors.push((Page::Artists, message.clone()));
+                    } else if app.library.artists.loading
+                        || !app.library.artists.loaded_once
+                        || app.library.artists.can_load_more()
+                    {
+                        shelf_pending = true;
+                    }
+                } else {
+                    loading = app.library.artists.loading && app.library.artists.items.is_empty();
+                    error = app.library.artists.error.clone();
+                    if app.library.artists.error.is_none() && app.library.artists.can_load_more() {
+                        more_page = Some(Page::Artists);
+                    }
+                }
+            }
+            Filter::Podcasts => {
+                for saved in &app.library.shows.items {
+                    let show = &saved.show;
+                    // Audiobooks arrive as shows, but librespot can't play them.
+                    if app.audiobook_shows.contains(&show.uri) {
+                        continue;
+                    }
+                    if !needle.is_empty() && !show.name.to_lowercase().contains(&needle) {
+                        continue;
+                    }
+                    entries.push(Entry {
+                        image: pick_image(&show.images, art.row).map(str::to_string),
+                        grid_image: pick_image(&show.images, art.grid).map(str::to_string),
+                        name: show.name.clone(),
+                        // Translators: {publisher} is the podcast's publisher.
+                        subtitle: gettext(locale, "Podcast • {publisher}")
+                            .replace("{publisher}", &show.publisher),
+                        grid_subtitle: show.publisher.clone(),
+                        page: Page::Show(show.id.clone()),
+                        uri: show.uri.clone(),
+                        round: false,
+                        liked: false,
+                        owned: false,
+                        editable: false,
+                        playlist_index: None,
+                        folder: None,
+                        depth: 0,
+                        added_at: saved_time(saved.added_at.as_deref()),
+                    });
+                }
+                if all {
+                    if let Some(message) = &app.library.shows.error {
+                        shelf_errors.push((Page::Podcasts, message.clone()));
+                    } else if app.library.shows.loading
+                        || !app.library.shows.loaded_once
+                        || app.library.shows.can_load_more()
+                    {
+                        shelf_pending = true;
+                    }
+                } else {
+                    loading = app.library.shows.loading && app.library.shows.items.is_empty();
+                    error = app.library.shows.error.clone();
+                    if app.library.shows.error.is_none() && app.library.shows.can_load_more() {
+                        more_page = Some(Page::Podcasts);
+                    }
+                }
             }
         }
     }
 
-    order_entries(app, filter, sort, &mut entries);
-    let custom_order = filter == Filter::Playlists && sort == LibrarySort::Local;
+    if all && !matches!(sort, LibrarySort::Name | LibrarySort::RecentlyPlayed) {
+        // A custom order knows only playlists: they keep it, the rest
+        // follow, and pins still lead.
+        order_entries(app, filter, sort, &mut entries[..playlist_count]);
+        order_entries(app, filter, LibrarySort::Library, &mut entries);
+    } else {
+        order_entries(app, filter, sort, &mut entries);
+    }
+    let custom_order = !all && filter == Filter::Playlists && sort == LibrarySort::Local;
     let pins = app.settings.library_pins();
     let pinned_rows = entries
         .iter()
@@ -1384,11 +1645,26 @@ fn contents(app: &mut App, ui: &mut egui::Ui, grid_art: Option<Rect>) {
     let context_playing = app.believed_playing();
     let current_page = app.page().clone();
 
-    crate::autoscroll::show(
+    // Your Library is a page of its own on the phone: its list keeps its
+    // place through a new window as the other pages do.
+    let library_key = phone.then(|| library_scroll_key(filter, all));
+    let list = crate::autoscroll::show(
         ui,
-        egui::ScrollArea::vertical()
-            .id_salt("sidebar-list")
-            .auto_shrink([false, false]),
+        {
+            let mut area = egui::ScrollArea::vertical()
+                .id_salt("sidebar-list")
+                .auto_shrink([false, false]);
+            if let Some(key) = &library_key
+                && let Some((_, offset)) = app.restore_scroll.take_if(|(at, _)| at == key)
+            {
+                area = area.vertical_scroll_offset(offset);
+            }
+            if super::phone::enabled() || ui.input(|input| input.has_touch_screen()) {
+                area.scroll_source(super::touch::vertical_source(ui.ctx()))
+            } else {
+                area
+            }
+        },
         egui::Vec2b::new(false, true),
         |ui| {
             if egui::DragAndDrop::has_payload_of_type::<DragTrack>(ui.ctx())
@@ -1396,13 +1672,27 @@ fn contents(app: &mut App, ui: &mut egui::Ui, grid_art: Option<Rect>) {
             {
                 super::widgets::scroll_during_drag(ui);
             }
-            if loading {
+            if loading || (shelf_pending && entries.is_empty()) {
                 super::widgets::loading_row(ui, &palette, app.locale);
             }
             if let Some(error) = &error {
                 super::widgets::error_row(ui, app, error, None);
             }
-            if entries.is_empty() && !loading && error.is_none() {
+            for (page, message) in &shelf_errors {
+                let shelf = match page {
+                    Page::Albums => gettext(app.locale, "Albums"),
+                    Page::Artists => gettext(app.locale, "Artists"),
+                    _ => gettext(app.locale, "Podcasts"),
+                };
+                super::widgets::shelf_error_row(
+                    ui,
+                    app,
+                    Some(&shelf),
+                    message,
+                    Some(Action::LoadMore(page.clone())),
+                );
+            }
+            if entries.is_empty() && !loading && !shelf_pending && error.is_none() {
                 ui.add_space(12.0);
                 theme::subtle(
                     ui,
@@ -1428,15 +1718,22 @@ fn contents(app: &mut App, ui: &mut egui::Ui, grid_art: Option<Rect>) {
                     super::widgets::load_more_when_near_end(ui, app, page, true);
                 }
                 ui.add_space(grid_art.map_or(0.0, |rect| ui.max_rect().bottom() - rect.top()));
+                if phone {
+                    ui.add_space(super::phone::bottom_height(app, ui.ctx()));
+                }
                 return;
             }
 
             let compact = app.settings.sidebar_compact;
+            // The phone's rows are Spotify's: larger covers and names.
             let row_height = if compact {
                 COMPACT_ROW_HEIGHT
+            } else if phone {
+                PHONE_ROW_HEIGHT
             } else {
                 DEFAULT_ROW_HEIGHT
             };
+            let row_art = if phone { PHONE_ROW_ART } else { ROW_ART };
             // Calculate drop positions from fixed row height because rows shift
             // before drawing.
             let list_top = ui.cursor().top();
@@ -1482,7 +1779,7 @@ fn contents(app: &mut App, ui: &mut egui::Ui, grid_art: Option<Rect>) {
                     entry.liked,
                     entry.folder.as_ref().map(|(id, _, _)| id),
                 ));
-                let response = ui.interact(rect, id, Sense::click_and_drag());
+                let response = ui.interact(rect, id, super::widgets::row_sense(ui));
                 response.widget_info(|| {
                     egui::WidgetInfo::selected(
                         egui::WidgetType::Button,
@@ -1612,29 +1909,31 @@ fn contents(app: &mut App, ui: &mut egui::Ui, grid_art: Option<Rect>) {
                             name_color,
                         );
                     } else {
+                        let item_pad = if phone { 0.0 } else { LIBRARY_ITEM_PADDING };
                         let cover_rect = Rect::from_center_size(
                             pos2(
-                                rect.left() + LIBRARY_ITEM_PADDING + indent + 22.0,
+                                rect.left() + item_pad + indent + row_art / 2.0,
                                 rect.center().y,
                             ),
-                            Vec2::splat(ROW_ART),
+                            Vec2::splat(row_art),
                         );
+                        let corner = if phone { 4.0 } else { 6.0 };
                         if entry.liked {
-                            liked_cover(ui, cover_rect, 6.0);
+                            liked_cover(ui, cover_rect, corner);
                         } else {
                             super::widgets::paint_cover(
                                 ui,
                                 &palette,
                                 entry.image.as_deref(),
                                 cover_rect,
-                                if entry.round { 22.0 } else { 6.0 },
+                                if entry.round { row_art / 2.0 } else { corner },
                                 if entry.round { Icon::User } else { Icon::Music },
                                 Some(app.backend.art()),
                             );
                         }
                         let text_left = cover_rect.right() + 12.0;
                         let text_right = rect.right()
-                            - if playing || pinned {
+                            - if playing || (pinned && !phone) {
                                 28.0
                             } else {
                                 LIBRARY_ITEM_PADDING
@@ -1647,24 +1946,47 @@ fn contents(app: &mut App, ui: &mut egui::Ui, grid_art: Option<Rect>) {
                             &painter,
                             text_left,
                             text_right,
-                            rect.center().y - 9.0,
+                            rect.center().y - if phone { 11.0 } else { 9.0 },
                             &entry.name,
-                            theme::medium(14.0),
+                            if phone {
+                                theme::regular(16.0)
+                            } else {
+                                theme::medium(14.0)
+                            },
                             name_color,
                         );
+                        // Spotify's phone marks a pin in green before
+                        // the kind, not at the row's end.
+                        let pin_inline = phone && pinned;
+                        if pin_inline {
+                            theme::paint_icon(
+                                ui,
+                                Icon::Pin,
+                                Rect::from_center_size(
+                                    pos2(text_left + 6.0, rect.center().y + 12.0),
+                                    Vec2::splat(12.0),
+                                ),
+                                12.0,
+                                palette.accent,
+                            );
+                        }
                         crate::bidi::paint_line(
                             &painter,
-                            text_left,
+                            text_left + if pin_inline { 18.0 } else { 0.0 },
                             text_right,
-                            rect.center().y + 10.0,
+                            rect.center().y + if phone { 12.0 } else { 10.0 },
                             &entry.subtitle,
-                            theme::regular(12.5),
+                            theme::regular(if phone { 13.5 } else { 12.5 }),
                             palette.secondary,
                         );
                         // Hovering the art offers to play right from here.
-                        cover_took_click = cover_play_button(
-                            app, ui, entry, index, cover_rect, &response, current,
-                        );
+                        // A phone has no hover: there, as in Spotify's app,
+                        // the art opens the row like the rest of it.
+                        if !phone {
+                            cover_took_click = cover_play_button(
+                                app, ui, entry, index, cover_rect, &response, current,
+                            );
+                        }
                     }
                     if playing {
                         let icon_rect = Rect::from_center_size(
@@ -1674,7 +1996,7 @@ fn contents(app: &mut App, ui: &mut egui::Ui, grid_art: Option<Rect>) {
                         Icon::Volume2
                             .image(palette.accent, 16.0)
                             .paint_at(ui, icon_rect);
-                    } else if pinned {
+                    } else if pinned && !(phone && !compact && entry.folder.is_none()) {
                         let icon_rect = Rect::from_center_size(
                             pos2(rect.right() - 16.0, rect.center().y),
                             Vec2::splat(13.0),
@@ -1724,14 +2046,43 @@ fn contents(app: &mut App, ui: &mut egui::Ui, grid_art: Option<Rect>) {
             if let Some(page) = more_page {
                 super::widgets::load_more_when_near_end(ui, app, page, true);
             }
+            // Clear of the phone's floating tabs and mini player.
+            if phone {
+                ui.add_space(super::phone::bottom_height(app, ui.ctx()));
+            }
         },
     );
+    if let Some(key) = library_key {
+        app.page_scroll = Some((key, list.state.offset.y));
+    }
+}
+
+/// The phone's Your Library place is kept per shelf: the key names the
+/// page, the chosen shelf and whether All is on.
+fn library_scroll_key(shelf: Filter, everything: bool) -> String {
+    format!("{}#{shelf:?}#{everything}", Page::Library.encode())
+}
+
+/// The shelf and All a saved Your Library place belongs to.
+fn library_shelf_of(key: &str) -> Option<(Filter, bool)> {
+    [
+        Filter::Playlists,
+        Filter::Albums,
+        Filter::Artists,
+        Filter::Podcasts,
+    ]
+    .into_iter()
+    .flat_map(|shelf| [(shelf, false), (shelf, true)])
+    .find(|(shelf, everything)| library_scroll_key(*shelf, *everything) == key)
 }
 
 const EXPANDED_ART_GAP: f32 = 10.0;
 const LIBRARY_ITEM_PADDING: f32 = 8.0;
 /// The cover of a list row.
 const ROW_ART: f32 = 44.0;
+/// The phone's library rows and covers, as Spotify's app sizes them.
+const PHONE_ROW_HEIGHT: f32 = 80.0;
+const PHONE_ROW_ART: f32 = 64.0;
 const GRID_MIN_CARD_WIDTH: f32 = 108.0;
 const GRID_MAX_COLUMNS: usize = 4;
 const GRID_TEXT_HEIGHT: f32 = 44.0;
@@ -1846,7 +2197,7 @@ fn library_grid(
                     let droppable = entry.liked || entry.editable;
                     let (rect, response) = ui.allocate_exact_size(
                         vec2(layout.card_width, layout.card_height),
-                        Sense::click_and_drag(),
+                        super::widgets::row_sense(ui),
                     );
                     response.widget_info(|| {
                         egui::WidgetInfo::selected(
@@ -2025,7 +2376,8 @@ fn entry_menu(app: &mut App, response: &egui::Response, entry: &Entry, custom_or
             });
         egui::Popup::context_menu(response)
             .frame(super::widgets::menu_frame(&app.palette))
-            .show(|ui| {
+            .phone_sheet(&app.palette)
+            .show_sheet(|ui| {
                 super::widgets::context_menu_items(
                     ui,
                     app,
@@ -2051,7 +2403,8 @@ fn entry_menu(app: &mut App, response: &egui::Response, entry: &Entry, custom_or
     } else if entry.liked {
         egui::Popup::context_menu(response)
             .frame(super::widgets::menu_frame(&app.palette))
-            .show(|ui| {
+            .phone_sheet(&app.palette)
+            .show_sheet(|ui| {
                 // The same width as every other menu; without it the menu
                 // stretches as wide as the window.
                 ui.set_min_width(200.0);
@@ -2370,6 +2723,7 @@ mod ordering_tests {
             app,
             selected_sort(app, Filter::Playlists),
             needle,
+            app.settings.library_by_you,
             &mut entries,
         );
         order_entries(
@@ -2796,7 +3150,7 @@ mod ordering_tests {
         app.collapsed_folders = vec!["inner".into()];
         app.settings.pinned_contexts = vec![uri("b")];
         let mut entries = vec![];
-        folder_rows(&app, "", &mut entries);
+        folder_rows(&app, "", app.settings.library_by_you, &mut entries);
         order_entries(&app, Filter::Playlists, LibrarySort::Spotify, &mut entries);
         assert_eq!(
             entries
@@ -2813,7 +3167,7 @@ mod ordering_tests {
         );
         app.collapsed_folders.clear();
         let mut entries = vec![];
-        folder_rows(&app, "", &mut entries);
+        folder_rows(&app, "", app.settings.library_by_you, &mut entries);
         order_entries(&app, Filter::Playlists, LibrarySort::Spotify, &mut entries);
         assert_eq!(
             entries
@@ -2925,7 +3279,7 @@ mod ordering_tests {
         ];
         app.collapsed_folders = vec!["folder".into()];
         let mut entries = vec![];
-        folder_rows(&app, "", &mut entries);
+        folder_rows(&app, "", app.settings.library_by_you, &mut entries);
         order_entries(&app, Filter::Playlists, LibrarySort::Spotify, &mut entries);
         drop_playlist_row(&mut app, &entries, 0, 0, &uri("a"));
         apply_actions(&mut app);
@@ -2958,7 +3312,7 @@ mod ordering_tests {
             FolderEnd,
         ];
         let mut entries = vec![];
-        folder_rows(&app, "", &mut entries);
+        folder_rows(&app, "", app.settings.library_by_you, &mut entries);
         assert_eq!(entries[0].name, "Folder");
         assert_eq!(entries[0].subtitle, "Folder • 2 playlists");
         assert_eq!(entries[0].grid_subtitle, "2 playlists");
@@ -3145,7 +3499,7 @@ mod ordering_tests {
             .library_sort
             .insert(Filter::Playlists, LibrarySort::Spotify);
         let mut entries = vec![liked_entry(&app)];
-        folder_rows(&app, "", &mut entries);
+        folder_rows(&app, "", app.settings.library_by_you, &mut entries);
         order_entries(&app, Filter::Playlists, LibrarySort::Spotify, &mut entries);
         assert!(entries.last().unwrap().liked);
         assert_eq!(entries.last().unwrap().depth, 0);

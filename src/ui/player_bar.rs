@@ -1,5 +1,6 @@
 //! The now-playing bar along the bottom of the window.
 
+use super::widgets::PhoneSheet as _;
 use egui::{Align, Color32, Frame, Layout, Margin, Rect, Sense, UiBuilder, Vec2, pos2, vec2};
 
 use crate::app::{App, NowPlaying};
@@ -461,7 +462,7 @@ fn now_playing_block(app: &mut App, ui: &mut egui::Ui, region: Rect, now: Option
     );
     let song = app.now_playing_item();
     let drag_sense = if song.is_some() {
-        Sense::click_and_drag()
+        super::widgets::row_sense(ui)
     } else {
         Sense::click()
     };
@@ -593,7 +594,8 @@ fn now_playing_block(app: &mut App, ui: &mut egui::Ui, region: Rect, now: Option
         for response in &responses {
             egui::Popup::context_menu(response)
                 .frame(super::widgets::menu_frame(&palette))
-                .show(|ui| super::widgets::item_menu(ui, app, item, context.as_ref(), None));
+                .phone_sheet(&palette)
+                .show_sheet(|ui| super::widgets::item_menu(ui, app, item, context.as_ref(), None));
         }
     }
 
@@ -625,80 +627,105 @@ fn now_playing_block(app: &mut App, ui: &mut egui::Ui, region: Rect, now: Option
                 .layout(Layout::centered_and_justified(egui::Direction::LeftToRight)),
         );
         let response = theme::icon_button(&mut heart_ui, icon, 17.0, color, hover, &tooltip);
-        let popup_id = egui::Id::new(LIKED_POPUP_ID);
-        let query_id = popup_id.with("query");
-        let checks_id = popup_id.with("checks");
-        // What the menu holds while open, dropped once it closes.
-        let forget = |ui: &mut egui::Ui| {
-            ui.data_mut(|data| {
-                data.remove::<String>(query_id);
-                data.remove::<PlaylistChecks>(checks_id);
-            });
-        };
         // A liked song's heart opens a checklist of Liked Songs and the
-        // playlists, as Spotify's phone app does: checks change nothing
-        // until Done, and a click outside drops them. The first click on a
-        // song not yet liked still likes it at once (#792).
+        // playlists, as Spotify's phone app does. The first click on a song
+        // not yet liked still likes it at once (#792).
         match song.as_ref().filter(|_| saved) {
             None => {
+                let popup_id = egui::Id::new(LIKED_POPUP_ID);
                 egui::Popup::close_id(ui.ctx(), popup_id);
-                forget(ui);
+                ui.data_mut(|data| {
+                    data.remove::<String>(popup_id.with("query"));
+                    data.remove::<PlaylistChecks>(popup_id.with("checks"));
+                });
                 if response.clicked() {
                     app.actions.push(Action::ToggleSaved(now.uri.clone()));
                 }
             }
-            Some(item) => {
-                let shown = egui::Popup::menu(&response)
-                    .id(popup_id)
-                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-                    .frame(super::widgets::menu_frame(&palette))
-                    .show(|ui| {
-                        let stored = ui.data(|data| data.get_temp::<String>(query_id));
-                        let fresh = stored.is_none();
-                        let mut query = stored.unwrap_or_default();
-                        let mut checks = ui
-                            .data(|data| data.get_temp::<PlaylistChecks>(checks_id))
-                            .filter(|checks| checks.uri == item.uri())
-                            .unwrap_or_else(|| PlaylistChecks::new(app, item));
-                        let before = app.actions.len();
-                        let field = super::widgets::playlist_picker(
-                            ui,
-                            app,
-                            std::slice::from_ref(item),
-                            &mut query,
-                            Some(&mut checks),
-                        );
-                        if fresh {
-                            field.request_focus();
-                        }
-                        super::widgets::menu_separator(ui, &palette);
-                        let done = ui
-                            .with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                theme::pill_button(ui, &palette, &gettext(app.locale, "Done"), true)
-                            })
-                            .inner
-                            .clicked();
-                        if done {
-                            if !checks.liked {
-                                app.actions.push(Action::ToggleSaved(now.uri.clone()));
-                            }
-                            let changes = checks.changes(app, item);
-                            app.actions.extend(changes);
-                        }
-                        ui.data_mut(|data| {
-                            data.insert_temp(query_id, query);
-                            data.insert_temp(checks_id, checks);
-                        });
-                        // Done or New playlist closes it.
-                        if done || app.actions.len() > before {
-                            ui.close();
-                        }
-                    });
-                if shown.is_none() {
-                    forget(ui);
-                }
-            }
+            Some(item) => playlist_checklist(
+                app,
+                ui,
+                &response,
+                item,
+                &now.uri,
+                egui::Id::new(LIKED_POPUP_ID),
+            ),
         }
+    }
+}
+
+/// The checklist of Liked Songs and the playlists that `response` opens
+/// for `item`: checks change nothing until Done, and a tap outside drops
+/// them.
+pub(crate) fn playlist_checklist(
+    app: &mut App,
+    ui: &mut egui::Ui,
+    response: &egui::Response,
+    item: &crate::api::models::PlayableItem,
+    uri: &str,
+    popup_id: egui::Id,
+) {
+    let palette = app.palette;
+    let saved = app.is_saved(uri).unwrap_or(false);
+    let query_id = popup_id.with("query");
+    let checks_id = popup_id.with("checks");
+    // What the menu holds while open, dropped once it closes.
+    let forget = |ui: &mut egui::Ui| {
+        ui.data_mut(|data| {
+            data.remove::<String>(query_id);
+            data.remove::<PlaylistChecks>(checks_id);
+        });
+    };
+    let shown = egui::Popup::menu(response)
+        .id(popup_id)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .frame(super::widgets::menu_frame(&palette))
+        .phone_sheet(&palette)
+        .show_sheet(|ui| {
+            let stored = ui.data(|data| data.get_temp::<String>(query_id));
+            let fresh = stored.is_none();
+            let mut query = stored.unwrap_or_default();
+            let mut checks = ui
+                .data(|data| data.get_temp::<PlaylistChecks>(checks_id))
+                .filter(|checks| checks.uri == item.uri())
+                .unwrap_or_else(|| PlaylistChecks::new(app, item).liked_at_open(saved));
+            let before = app.actions.len();
+            let field = super::widgets::playlist_picker(
+                ui,
+                app,
+                std::slice::from_ref(item),
+                &mut query,
+                Some(&mut checks),
+            );
+            // No keyboard over the list on the phone until the field is tapped.
+            if fresh && !super::phone::enabled() {
+                field.request_focus();
+            }
+            super::widgets::menu_separator(ui, &palette);
+            let done = ui
+                .with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    theme::pill_button(ui, &palette, &gettext(app.locale, "Done"), true)
+                })
+                .inner
+                .clicked();
+            if done {
+                if checks.toggles_liked(saved) {
+                    app.actions.push(Action::ToggleSaved(uri.to_owned()));
+                }
+                let changes = checks.changes(app, item);
+                app.actions.extend(changes);
+            }
+            ui.data_mut(|data| {
+                data.insert_temp(query_id, query);
+                data.insert_temp(checks_id, checks);
+            });
+            // Done or New playlist closes it.
+            if done || app.actions.len() > before {
+                ui.close();
+            }
+        });
+    if shown.is_none() {
+        forget(ui);
     }
 }
 

@@ -177,7 +177,8 @@ fn receiver_row(app: &mut App, ui: &mut egui::Ui, receiver: &crate::zeroconf::Re
     use egui::{Rect, Sense, Vec2, pos2, vec2};
     let palette = app.palette;
     let activating = app.activating_receiver.as_deref() == Some(receiver.name.as_str());
-    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 52.0), Sense::click());
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(ui.available_width(), row_height()), Sense::click());
     if response.hovered() && !activating {
         ui.painter()
             .rect_filled(rect, egui::CornerRadius::same(6), palette.surface_hover);
@@ -205,6 +206,8 @@ fn receiver_row(app: &mut App, ui: &mut egui::Ui, receiver: &crate::zeroconf::Re
         egui::Align2::LEFT_CENTER,
         if activating {
             gettext(app.locale, "Connecting…")
+        } else if super::phone::enabled() {
+            gettext(app.locale, "On your network, tap to connect")
         } else {
             gettext(app.locale, "On your network, click to connect")
         },
@@ -373,6 +376,11 @@ fn output_picker(app: &mut App, ui: &mut egui::Ui) {
     }
 }
 
+/// A device row's height: a finger's reach on the phone.
+fn row_height() -> f32 {
+    if super::phone::enabled() { 60.0 } else { 52.0 }
+}
+
 pub fn popup(app: &mut App, ctx: &egui::Context) {
     if !app.show_devices {
         return;
@@ -382,17 +390,36 @@ pub fn popup(app: &mut App, ctx: &egui::Context) {
     let button = ctx
         .data(|data| data.get_temp::<Rect>(egui::Id::new(BUTTON_RECT_ID)))
         .unwrap_or_else(|| Rect::from_min_size(pos2(400.0, 400.0), vec2(0.0, 0.0)));
-    let width = 320.0;
-    let position = pos2(
-        (button.right() - width).max(8.0),
-        (button.top() - 12.0).max(8.0),
-    );
+    // On the phone the list is a sheet across the foot of the screen, over
+    // a dimmed page, as Spotify's is; elsewhere a card above the button.
+    let phone = super::phone::enabled();
+    let screen = ctx.content_rect();
+    let (width, position) = if phone {
+        (screen.width() - 16.0, screen.left_bottom())
+    } else {
+        (
+            320.0,
+            pos2(
+                (button.right() - 320.0).max(8.0),
+                (button.top() - 12.0).max(8.0),
+            ),
+        )
+    };
+    if phone {
+        super::widgets::sheet_scrim(ctx);
+    }
+    let frame = if phone {
+        super::widgets::sheet_frame(&palette)
+    } else {
+        super::widgets::menu_frame(&palette)
+    };
     let area = egui::Area::new(egui::Id::new("devices-popup"))
         .order(egui::Order::Foreground)
         .fixed_pos(position)
         .pivot(egui::Align2::LEFT_BOTTOM)
+        .constrain(!phone)
         .show(ctx, |ui| {
-            super::widgets::menu_frame(&palette).show(ui, |ui| {
+            frame.show(ui, |ui| {
                 ui.set_width(width);
                 ui.horizontal(|ui| {
                     ui.add_space(6.0);
@@ -496,7 +523,11 @@ pub fn popup(app: &mut App, ctx: &egui::Context) {
                     active_id.as_deref(),
                 );
 
-                let max_height = (position.y - ctx.content_rect().top() - 62.0).clamp(52.0, 416.0);
+                let max_height = if phone {
+                    (screen.height() * 0.7).max(52.0)
+                } else {
+                    (position.y - ctx.content_rect().top() - 62.0).clamp(52.0, 416.0)
+                };
                 crate::autoscroll::show(
                     ui,
                     egui::ScrollArea::vertical()
@@ -536,6 +567,8 @@ pub fn popup(app: &mut App, ctx: &egui::Context) {
                                 let active = device.id.is_some() && device.id == active_id;
                                 let name = if is_soloist {
                                     gettext(locale, "This computer").into_owned()
+                                } else if is_local && phone {
+                                    gettext(locale, "This phone").into_owned()
                                 } else if is_local {
                                     // Translators: {name} is the name this computer uses in Spotify Connect.
                                     gettext(locale, "{name} (this computer)")
@@ -544,7 +577,7 @@ pub fn popup(app: &mut App, ctx: &egui::Context) {
                                     device.name.clone()
                                 };
                                 let (rect, response) = ui.allocate_exact_size(
-                                    vec2(ui.available_width(), 52.0),
+                                    vec2(ui.available_width(), row_height()),
                                     Sense::click(),
                                 );
                                 response.widget_info(|| {
@@ -562,7 +595,13 @@ pub fn popup(app: &mut App, ctx: &egui::Context) {
                                     pos2(rect.left() + 24.0, rect.center().y),
                                     egui::Vec2::splat(22.0),
                                 );
-                                (if is_soloist { Icon::Laptop } else { device_icon(&device.kind) })
+                                (if is_soloist {
+                                    Icon::Laptop
+                                } else if is_local && phone {
+                                    device_icon("smartphone")
+                                } else {
+                                    device_icon(&device.kind)
+                                })
                                     .image(color, 22.0)
                                     .paint_at(ui, icon_rect);
                                 let painter = ui.painter().with_clip_rect(rect);
@@ -577,12 +616,21 @@ pub fn popup(app: &mut App, ctx: &egui::Context) {
                                 );
                                 let status = if is_soloist {
                                     "Soloist".to_owned()
-                                } else if active {
+                                } else if active && is_local {
                                     gettext(locale, "Listening on this device").into_owned()
+                                } else if active {
+                                    // Spotify names the device that plays
+                                    // this way; "this device" would be the
+                                    // one in hand.
+                                    gettext(locale, "Current device").into_owned()
                                 } else if device.is_restricted {
                                     gettext(locale, "Restricted").into_owned()
                                 } else if is_local {
                                     gettext(locale, "Play here").into_owned()
+                                } else if super::phone::enabled() {
+                                    // Spotify's phone app names how it
+                                    // reaches a device, not its kind.
+                                    gettext(locale, "Spotify Connect").into_owned()
                                 } else {
                                     device.kind.replace('_', " ")
                                 };
@@ -616,7 +664,10 @@ pub fn popup(app: &mut App, ctx: &egui::Context) {
                         }
                     },
                 );
-                if app.local_ready && !hide_builtin {
+                // Android sends its sound where the system says; its own
+                // output switcher picks headphones or a speaker. A desktop
+                // in the phone layout still picks its output here.
+                if app.local_ready && !hide_builtin && !cfg!(target_os = "android") {
                     output_picker(app, ui);
                 }
             });

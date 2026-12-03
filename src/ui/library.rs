@@ -1,5 +1,6 @@
 //! Full-page library grids: albums, artists, podcasts, episodes.
 
+use super::widgets::PhoneSheet as _;
 use crate::api::models::{join_names, pick_image};
 use crate::app::App;
 use crate::i18n::gettext;
@@ -73,7 +74,10 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, page: Page) {
                 egui::Popup::context_menu(&card.response)
                     .id(ui.make_persistent_id(("library-album-menu", &album.uri)))
                     .frame(widgets::menu_frame(&palette))
-                    .show(|ui| widgets::context_menu_items(ui, app, &album.uri, &album.name, None));
+                    .phone_sheet(&palette)
+                    .show_sheet(|ui| {
+                        widgets::context_menu_items(ui, app, &album.uri, &album.name, None)
+                    });
             });
             let list = &app.library.albums;
             let (loading, error, can_load, empty) = (
@@ -131,7 +135,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, page: Page) {
                 egui::Popup::context_menu(&card.response)
                     .id(ui.make_persistent_id(("library-artist-menu", &artist.uri)))
                     .frame(widgets::menu_frame(&palette))
-                    .show(|ui| {
+                    .phone_sheet(&palette)
+                    .show_sheet(|ui| {
                         widgets::context_menu_items(ui, app, &artist.uri, &artist.name, None)
                     });
             });
@@ -176,7 +181,10 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, page: Page) {
                 egui::Popup::context_menu(&card.response)
                     .id(ui.make_persistent_id(("library-show-menu", &show.uri)))
                     .frame(widgets::menu_frame(&palette))
-                    .show(|ui| widgets::context_menu_items(ui, app, &show.uri, &show.name, None));
+                    .phone_sheet(&palette)
+                    .show_sheet(|ui| {
+                        widgets::context_menu_items(ui, app, &show.uri, &show.name, None)
+                    });
             });
             let list = &app.library.shows;
             let (loading, error, can_load, empty) = (
@@ -209,7 +217,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, page: Page) {
             widgets::virtual_rows(
                 ui,
                 episodes.len(),
-                super::show::EPISODE_ROW_HEIGHT,
+                super::show::episode_row_height(),
                 |ui, index| {
                     super::show::episode_row(app, ui, &episodes[index], None);
                 },

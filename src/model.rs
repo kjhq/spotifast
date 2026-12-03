@@ -127,6 +127,19 @@ pub enum Page {
     Radio(String),
     Queue,
     Settings,
+    /// Your Library as a page: the phone's third tab. The desktop shows it
+    /// in the sidebar instead.
+    Library,
+}
+
+/// Which of Home's shelves show.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HomeShelves {
+    #[default]
+    All,
+    /// Everything but podcasts and episodes.
+    Music,
+    Podcasts,
 }
 
 impl Page {
@@ -148,6 +161,7 @@ impl Page {
             Page::Radio(seed) => format!("radio:{seed}"),
             Page::Queue => "queue".into(),
             Page::Settings => "settings".into(),
+            Page::Library => "library".into(),
         }
     }
 
@@ -164,6 +178,7 @@ impl Page {
             "episodes" => Page::Episodes,
             "queue" => Page::Queue,
             "settings" => Page::Settings,
+            "library" => Page::Library,
             other => {
                 let (kind, id) = other.split_once(':')?;
                 match kind {
@@ -835,6 +850,8 @@ pub struct SearchState {
     /// a prefix; the next query of the same run replaces it.
     pub typed_entry: Option<(u64, String)>,
     pub focus_requested: bool,
+    /// Spotify's browse categories, the tiles of the empty Search page.
+    pub categories: Loadable<Vec<crate::api::models::Category>>,
 }
 
 #[derive(Default)]
@@ -1108,6 +1125,11 @@ pub enum Dialog {
         duplicate_uris: Vec<String>,
     },
     Shortcuts,
+    /// The phone's full-screen "Add to playlist", as Spotify's: Liked Songs
+    /// and the playlists to tick for one song, changed on Done.
+    AddToPlaylist {
+        item: Box<PlayableItem>,
+    },
     /// The signed-in account is not Premium, so nothing will play.
     PremiumNeeded,
     /// Introduce personal Spotify apps to eligible listeners once.
@@ -1127,10 +1149,37 @@ pub struct Toast {
     pub created: Instant,
 }
 
+/// A sleep timer's choice: minutes from now, or the end of the song.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SleepChoice {
+    Minutes(u32),
+    EndOfTrack,
+}
+
+/// When a set sleep timer pauses the music.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SleepDeadline {
+    At(Instant),
+    /// When this song (its URI) is over. `before` is the song a device
+    /// still reported when the timer was set, as after Next the app shows
+    /// the coming song first: the timer waits for that one to start rather
+    /// than counting the old one's end. `started` says the song has been
+    /// heard playing; until then, nothing playing (a restored song not yet
+    /// started) is still waiting, not over.
+    EndOf {
+        uri: String,
+        before: Option<String>,
+        started: bool,
+    },
+}
+
 /// Actions emitted while drawing and applied afterward to avoid borrow conflicts.
 #[derive(Clone, Debug)]
 pub enum Action {
     Open(Page),
+    /// Loads an artist the player's "About the artist" card has scrolled
+    /// to, unless it is loaded or loading by then.
+    LoadArtistCard(String),
     /// Opens the radio of a song shown in a list, after caching the row's
     /// song so the page has its name and cover (#644).
     OpenSongRadio {
@@ -1181,6 +1230,8 @@ pub enum Action {
     },
     ShufflePlay(String),
     TogglePlay,
+    /// Sets the sleep timer, or turns it off.
+    SetSleepTimer(Option<SleepChoice>),
     Next,
     Previous,
     Seek(u32),
@@ -1273,6 +1324,12 @@ pub enum Action {
     },
     ShowDialog(Dialog),
     CloseDialog,
+    /// The name and public switch typed so far into the open Create
+    /// playlist dialog.
+    PlaylistDraft {
+        name: String,
+        public: bool,
+    },
     CreatePlaylist {
         name: String,
         public: bool,
@@ -1311,6 +1368,10 @@ pub enum Action {
     },
     RefreshQueue,
     CopyLink(String),
+    /// Open the queue from the phone's player; Back returns to the player.
+    OpenPlayerQueue,
+    /// Hand a link to the phone's share sheet; elsewhere, copy it.
+    ShareLink(String),
     /// Copy plain text, such as a song title or its artists.
     CopyText(String),
     /// Copy picked songs' links, one per line, and remember the songs so a
@@ -1331,10 +1392,15 @@ pub enum Action {
     },
     OpenInSpotify(String),
     Search(String),
+    /// The phone leaves what it was searching for and shows Search's
+    /// tiles again, as Spotify's back arrow beside the field does.
+    LeaveSearch,
     /// The search field was emptied or its selection typed over, so the
     /// next query starts a new run of typing.
     EndSearchRun,
     ForgetSearch(String),
+    /// Forget every past search.
+    ClearSearchHistory,
     SetSearchFilter(SearchFilter),
     SetTopPeriod(TopPeriod),
     FocusSearch,
@@ -1374,10 +1440,19 @@ pub enum Action {
     /// Show or hide what friends are listening to, in the right panel.
     ToggleFriendsPanel,
     SetLyricsFullscreen(bool),
+    /// Open or close the phone's Now Playing.
+    SetPhonePlayer(bool),
+    /// Pick which of Home's shelves show.
+    SetHomeShelves(HomeShelves),
     LyricsLineShown(Option<usize>),
     FollowLyrics,
     PauseLyricsFollow,
     RetryLyrics,
+    /// The phone's lyrics card came into view: ask for the playing song's
+    /// words now, not when Now Playing opened.
+    LyricsCardShown,
+    /// The card went out of view: later songs' words wait for it.
+    LyricsCardHidden,
     ToggleDevicesPopup,
     /// Ask GitHub for the latest release and report the result to the user.
     CheckForUpdates,

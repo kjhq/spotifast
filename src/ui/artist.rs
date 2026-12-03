@@ -1,5 +1,6 @@
 //! The artist page.
 
+use super::widgets::PhoneSheet as _;
 use std::sync::Arc;
 
 use crate::api::models::{Artist, PlayableItem, pick_image};
@@ -54,6 +55,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, id: &str) {
                                 TrackRow {
                                     index,
                                     number: Some(index + 1),
+                                    ranked: true,
                                     item,
                                     context: &context,
                                     show_cover: !app.settings.tracklist_compact,
@@ -158,7 +160,19 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, id: &str) {
                             .iter()
                             .filter(|album| seen.insert(album.name.to_lowercase()))
                             .collect();
-                        widgets::grid(ui, |ui| {
+                        // Spotify's phone app lists releases one to a row.
+                        let phone = super::phone::enabled();
+                        let layout = |ui: &mut egui::Ui, add: &mut dyn FnMut(&mut egui::Ui)| {
+                            if phone {
+                                ui.vertical(|ui| {
+                                    ui.spacing_mut().item_spacing.y = 0.0;
+                                    add(ui);
+                                });
+                            } else {
+                                widgets::grid(ui, add);
+                            }
+                        };
+                        layout(ui, &mut |ui| {
                             for album in &albums {
                                 let subtitle = format!(
                                     "{} • {}",
@@ -169,14 +183,25 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, id: &str) {
                                     == Some(album.uri.as_str());
                                 let playing_here = context_here && app.believed_playing();
                                 let card_art = app.art_px(widgets::CARD_ART);
-                                let card = widgets::card(
-                                    ui,
-                                    app,
-                                    pick_image(&album.images, card_art),
-                                    &album.name,
-                                    subtitle.trim_start_matches(" • "),
-                                    widgets::CardCover::square(playing_here),
-                                );
+                                let card = if phone {
+                                    widgets::release_row(
+                                        ui,
+                                        app,
+                                        pick_image(&album.images, app.art_px(72.0)),
+                                        &album.name,
+                                        subtitle.trim_start_matches(" • "),
+                                        context_here,
+                                    )
+                                } else {
+                                    widgets::card(
+                                        ui,
+                                        app,
+                                        pick_image(&album.images, card_art),
+                                        &album.name,
+                                        subtitle.trim_start_matches(" • "),
+                                        widgets::CardCover::square(playing_here),
+                                    )
+                                };
                                 if card.play {
                                     if context_here {
                                         app.actions.push(Action::TogglePlay);
@@ -195,7 +220,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, id: &str) {
                                 egui::Popup::context_menu(&card.response)
                                     .id(ui.make_persistent_id(("discography-menu", &album.uri)))
                                     .frame(widgets::menu_frame(&palette))
-                                    .show(|ui| {
+                                    .phone_sheet(&palette)
+                                    .show_sheet(|ui| {
                                         widgets::context_menu_items(
                                             ui,
                                             app,
@@ -298,7 +324,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, id: &str) {
                         egui::Popup::context_menu(&card.response)
                             .id(ui.make_persistent_id(("related-artist-menu", &artist.uri)))
                             .frame(widgets::menu_frame(&palette))
-                            .show(|ui| {
+                            .phone_sheet(&palette)
+                            .show_sheet(|ui| {
                                 widgets::context_menu_items(
                                     ui,
                                     app,
@@ -453,6 +480,10 @@ fn artist_hero(app: &mut App, ui: &mut egui::Ui, artist: &Artist, preview: Optio
         false,
         HeroArt::of(app),
     );
+    if super::phone::enabled() {
+        phone_header(app, ui, &artist.name, &images, &byline);
+        return;
+    }
     hero(
         app,
         ui,
@@ -468,6 +499,99 @@ fn artist_hero(app: &mut App, ui: &mut egui::Ui, artist: &Artist, preview: Optio
             round: true,
         },
     );
+}
+
+/// Spotify's phone artist page: the photo across the whole width, the name
+/// large over its foot, and the listeners under it.
+fn phone_header(
+    app: &mut App,
+    ui: &mut egui::Ui,
+    name: &str,
+    images: &super::collection::HeroImages<'_>,
+    byline: &[(String, Option<Page>)],
+) {
+    use egui::{Color32, Rect, pos2, vec2};
+    let palette = app.palette;
+    let art = app.backend.art().clone();
+    let pad = super::phone::PAGE_PADDING;
+    let width = ui.available_width();
+    let height = ((width + 2.0 * pad) * 0.75).round();
+    let (slot, hero) = ui.allocate_exact_size(vec2(width, height), egui::Sense::hover());
+    // The whole name for a screen reader, though a long one is cut below.
+    hero.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, name));
+    // Out to the screen's edges, past the page's margins.
+    let rect = Rect::from_min_max(
+        pos2(slot.left() - pad, slot.top() - 4.0),
+        pos2(slot.right() + pad, slot.bottom()),
+    );
+    widgets::paint_cover_with_thumbnail(
+        ui,
+        &palette,
+        widgets::CoverSources {
+            requested: images.image,
+            previous: images.previous,
+            thumbnail: images.thumbnail,
+            align_thumbnail: images.align_thumbnail,
+            ..Default::default()
+        },
+        rect,
+        0.0,
+        Icon::User,
+        Some(&art),
+    );
+    // The photo's top fades into the status bar's colour, so the bar and
+    // the photo meet without a seam, and the back button reads on any photo.
+    let fade = 72.0_f32.min(height * 0.3);
+    widgets::paint_vertical_gradient(
+        ui,
+        Rect::from_min_size(rect.min, vec2(rect.width(), fade)),
+        palette.window,
+        Color32::TRANSPARENT,
+    );
+    // The name reads white on any photo over a darkened foot.
+    let foot = Rect::from_min_max(pos2(rect.left(), rect.top() + height * 0.45), rect.max);
+    widgets::paint_vertical_gradient(
+        ui,
+        foot,
+        Color32::TRANSPARENT,
+        Color32::from_black_alpha(170),
+    );
+    let mut size = 44.0_f32;
+    loop {
+        let galley =
+            ui.painter()
+                .layout_no_wrap(name.to_string(), theme::bold(size), Color32::WHITE);
+        if galley.size().x <= width || size <= 26.0 {
+            break;
+        }
+        size -= 4.0;
+    }
+    // A name too wide even at the smallest size ends in an ellipsis
+    // rather than running off the screen.
+    let galley = widgets::ellipsized(ui, name, theme::bold(size), Color32::WHITE, width, 1);
+    let line = Rect::from_min_max(
+        pos2(slot.left(), slot.bottom() - 14.0 - galley.size().y),
+        pos2(slot.left() + width, slot.bottom() - 14.0),
+    );
+    ui.painter().galley(
+        crate::bidi::galley_pos(line, &galley),
+        galley,
+        Color32::WHITE,
+    );
+    ui.add_space(12.0);
+    // Only the count, monthly listeners when known, as Spotify's phone has it.
+    if let Some((line, _)) = byline.first() {
+        let line = line.clone();
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(line)
+                    .font(theme::regular(13.5))
+                    .color(palette.secondary),
+            )
+            .wrap(),
+        );
+    }
+    ui.add_space(8.0);
 }
 
 /// Monthly listeners, which Spotify's playback session reads with the
@@ -521,63 +645,133 @@ fn artist_byline(
 }
 
 fn artist_actions(app: &mut App, ui: &mut egui::Ui, artist: &Artist) {
+    let phone = super::phone::enabled();
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 18.0;
+        if phone {
+            // Spotify's phone layout: following and the menu on the left,
+            // the play button on the right.
+            follow_button(app, ui, artist);
+            artist_more(app, ui, artist);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 18.0;
+                // The photo runs under the top bar, so the bar's foot is
+                // one bar below the page's top.
+                let bar_foot = ui.clip_rect().top() + super::phone::TOP_BAR_HEIGHT;
+                super::collection::pinned_play(ui, bar_foot, |ui| artist_play(app, ui, artist));
+                artist_shuffle(app, ui);
+            });
+        } else {
+            artist_play(app, ui, artist);
+            follow_button(app, ui, artist);
+            artist_more(app, ui, artist);
+        }
+    });
+    ui.add_space(20.0);
+}
+
+/// Shuffle, green while on, beside the phone's play button.
+fn artist_shuffle(app: &mut App, ui: &mut egui::Ui) {
+    let palette = app.palette;
+    let shuffle = app.playing_context_shuffle();
+    let (colour, hover, label) = if shuffle {
+        (
+            palette.accent,
+            palette.accent_hover,
+            gettext(app.locale, "Shuffle off"),
+        )
+    } else {
+        (
+            palette.secondary,
+            palette.text,
+            gettext(app.locale, "Shuffle"),
+        )
+    };
+    if theme::icon_button(ui, Icon::Shuffle, 26.0, colour, hover, &label).clicked() {
+        app.actions.push(Action::SetShuffle(!shuffle));
+    }
+}
+
+fn artist_play(app: &mut App, ui: &mut egui::Ui, artist: &Artist) {
+    let palette = app.palette;
+    let locale = app.locale;
+    // While this artist plays the button pauses, and resumes it after.
+    let context_here = app.playing_context_uri().as_deref() == Some(artist.uri.as_str());
+    let playing_here = context_here && app.believed_playing();
+    if app.play_pending(&artist.uri) {
+        theme::circle_spinner(
+            ui,
+            56.0,
+            palette.accent,
+            palette.on_accent,
+            &gettext(locale, "Starting…"),
+        );
+    } else if theme::circle_button(
+        ui,
+        if playing_here {
+            Icon::PauseFilled
+        } else {
+            Icon::PlayFilled
+        },
+        56.0,
+        palette.accent,
+        palette.accent_hover,
+        palette.on_accent,
+        &if playing_here {
+            gettext(locale, "Pause")
+        } else {
+            gettext(locale, "Play")
+        },
+    )
+    .clicked()
+    {
+        if context_here {
+            app.actions.push(Action::TogglePlay);
+            return;
+        }
+        app.actions.push(Action::PlayContext {
+            uri: artist.uri.clone(),
+            offset_uri: None,
+            offset_index: None,
+        });
+    }
+}
+
+fn follow_button(app: &mut App, ui: &mut egui::Ui, artist: &Artist) {
     let palette = app.palette;
     let locale = app.locale;
     let following = app.is_saved(&artist.uri).unwrap_or(false);
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 18.0;
-        if app.play_pending(&artist.uri) {
-            theme::circle_spinner(
-                ui,
-                56.0,
-                palette.accent,
-                palette.on_accent,
-                &gettext(locale, "Starting…"),
-            );
-        } else if theme::circle_button(
-            ui,
-            Icon::PlayFilled,
-            56.0,
-            palette.accent,
-            palette.accent_hover,
-            palette.on_accent,
-            &gettext(locale, "Play"),
-        )
-        .clicked()
-        {
-            app.actions.push(Action::PlayContext {
-                uri: artist.uri.clone(),
-                offset_uri: None,
-                offset_index: None,
-            });
-        }
-        if theme::pill_button(
-            ui,
-            &palette,
-            &if following {
-                pgettext(locale, "artist", "Following")
-            } else {
-                pgettext(locale, "artist", "Follow")
-            },
-            false,
-        )
-        .clicked()
-        {
-            app.actions.push(Action::ToggleSaved(artist.uri.clone()));
-        }
-        let more = theme::icon_button(
-            ui,
-            Icon::Ellipsis,
-            26.0,
-            palette.secondary,
-            palette.text,
-            &gettext(locale, "More"),
-        );
-        egui::Popup::menu(&more)
-            .frame(widgets::menu_frame(&palette))
-            .show(|ui| widgets::context_menu_items(ui, app, &artist.uri, &artist.name, None));
-    });
-    ui.add_space(20.0);
+    if theme::pill_button(
+        ui,
+        &palette,
+        &if following {
+            pgettext(locale, "artist", "Following")
+        } else {
+            pgettext(locale, "artist", "Follow")
+        },
+        false,
+    )
+    .clicked()
+    {
+        app.actions.push(Action::ToggleSaved(artist.uri.clone()));
+    }
+}
+
+fn artist_more(app: &mut App, ui: &mut egui::Ui, artist: &Artist) {
+    let palette = app.palette;
+    let locale = app.locale;
+    let more = theme::icon_button(
+        ui,
+        widgets::more_icon(),
+        26.0,
+        palette.secondary,
+        palette.text,
+        &gettext(locale, "More"),
+    );
+    egui::Popup::menu(&more)
+        .frame(widgets::menu_frame(&palette))
+        .phone_sheet(&palette)
+        .show_sheet(|ui| widgets::context_menu_items(ui, app, &artist.uri, &artist.name, None));
 }
 
 #[cfg(test)]

@@ -1,5 +1,6 @@
 //! The Home page.
 
+use super::widgets::PhoneSheet as _;
 use std::sync::Arc;
 
 use egui::{CornerRadius, Rect, Sense, Vec2, pos2, vec2};
@@ -7,7 +8,7 @@ use egui::{CornerRadius, Rect, Sense, Vec2, pos2, vec2};
 use crate::api::models::{Album, Episode, PlayableItem, Playlist, Show, pick_image};
 use crate::app::App;
 use crate::i18n::gettext;
-use crate::model::{Action, Loadable, Page, RowContext, TopPeriod};
+use crate::model::{Action, HomeShelves, Loadable, Page, RowContext, TopPeriod};
 use crate::theme::{self, Icon};
 
 use super::widgets::{self, TrackRow};
@@ -39,24 +40,34 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         });
         return;
     }
-    ui.add_space(6.0);
-    let greeting = crate::util::greeting(app.locale);
-    theme::text(ui, greeting.as_ref(), theme::bold(30.0), palette.text);
-    ui.add_space(12.0);
-    quick_access(app, ui);
-    ui.add_space(16.0);
-
-    if app.settings.home.made_for_you.visible {
-        made_for_you(app, ui);
-        top_mixes(app, ui);
+    // The phone's Home starts with its filter chips instead of a greeting.
+    if !super::phone::enabled() {
+        ui.add_space(6.0);
+        let greeting = crate::util::greeting(app.locale);
+        theme::text(ui, greeting.as_ref(), theme::bold(30.0), palette.text);
+        ui.add_space(12.0);
     }
-    new_releases(app, ui);
-    recently_played(app, ui);
-    podcasts(app, ui);
-    top_artists(app, ui);
-    top_tracks(app, ui);
-    if app.settings.home.recommendations.visible {
-        recommendations(app, ui);
+    let music = app.home_shelves != HomeShelves::Podcasts;
+    let podcast_shelf = app.home_shelves != HomeShelves::Music;
+    if music {
+        quick_access(app, ui);
+        ui.add_space(16.0);
+        if app.settings.home.made_for_you.visible {
+            made_for_you(app, ui);
+            top_mixes(app, ui);
+        }
+        new_releases(app, ui);
+        recently_played(app, ui);
+    }
+    if podcast_shelf {
+        podcasts(app, ui);
+    }
+    if music {
+        top_artists(app, ui);
+        top_tracks(app, ui);
+        if app.settings.home.recommendations.visible {
+            recommendations(app, ui);
+        }
     }
 }
 
@@ -194,9 +205,14 @@ fn quick_access(app: &mut App, ui: &mut egui::Ui) {
     let tiles = quick_access_tiles(app);
     let available = ui.available_width();
     let columns = ((available / 300.0).floor() as usize).clamp(2, 4);
-    let gap = 10.0;
+    // Spotify's phone tiles: shorter, with a name that may take two lines.
+    let phone = super::phone::enabled();
+    let tile_height = if phone { 48.0 } else { TILE_HEIGHT };
+    let gap = if phone { 8.0 } else { 10.0 };
     let tile_width = (available - gap * (columns as f32 - 1.0)) / columns as f32;
     let rows = tiles.len().div_ceil(columns);
+    let row_gap = ui.spacing().item_spacing.y;
+    ui.spacing_mut().item_spacing.y = gap;
     for row in 0..rows {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = gap;
@@ -214,7 +230,10 @@ fn quick_access(app: &mut App, ui: &mut egui::Ui) {
                     break;
                 };
                 let (rect, response) =
-                    ui.allocate_exact_size(vec2(tile_width, TILE_HEIGHT), Sense::click());
+                    ui.allocate_exact_size(vec2(tile_width, tile_height), Sense::click());
+                response.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::WidgetType::Button, true, name.as_str())
+                });
                 if ui.is_rect_visible(rect) {
                     let hovered = ui.rect_contains_pointer(rect);
                     let fill = if hovered {
@@ -222,35 +241,41 @@ fn quick_access(app: &mut App, ui: &mut egui::Ui) {
                     } else {
                         palette.surface
                     };
-                    ui.painter().rect_filled(rect, CornerRadius::same(6), fill);
-                    let cover = Rect::from_min_size(rect.min, Vec2::splat(TILE_HEIGHT));
+                    let radius = if phone { 4.0 } else { 6.0 };
+                    ui.painter()
+                        .rect_filled(rect, CornerRadius::same(radius as u8), fill);
+                    let cover = Rect::from_min_size(rect.min, Vec2::splat(tile_height));
                     if *liked {
-                        super::sidebar::liked_cover(ui, cover, 6.0);
+                        super::sidebar::liked_cover(ui, cover, radius);
                     } else {
                         widgets::paint_cover(
                             ui,
                             &palette,
                             image.as_deref(),
                             cover,
-                            6.0,
+                            radius,
                             Icon::Music,
                             Some(app.backend.art()),
                         );
                     }
                     let play_room = if hovered && uri.is_some() { 52.0 } else { 12.0 };
                     let text_rect = Rect::from_min_max(
-                        pos2(cover.right() + 12.0, rect.top()),
+                        pos2(cover.right() + if phone { 8.0 } else { 12.0 }, rect.top()),
                         pos2(rect.right() - play_room, rect.bottom()),
                     );
-                    crate::bidi::paint_line(
-                        &ui.painter().with_clip_rect(text_rect),
-                        text_rect.left(),
-                        text_rect.right(),
-                        rect.center().y,
-                        name,
-                        theme::bold(14.5),
-                        palette.text,
-                    );
+                    if phone {
+                        paint_two_lines(ui, text_rect, name, palette.text);
+                    } else {
+                        crate::bidi::paint_line(
+                            &ui.painter().with_clip_rect(text_rect),
+                            text_rect.left(),
+                            text_rect.right(),
+                            rect.center().y,
+                            name,
+                            theme::bold(14.5),
+                            palette.text,
+                        );
+                    }
                     if hovered && let Some(uri) = uri {
                         let context_here =
                             app.playing_context_uri().as_deref() == Some(uri.as_str());
@@ -302,7 +327,8 @@ fn quick_access(app: &mut App, ui: &mut egui::Ui) {
                     egui::Popup::context_menu(&response)
                         .id(ui.make_persistent_id(("quick-access-menu", uri)))
                         .frame(widgets::menu_frame(&palette))
-                        .show(|ui| match song {
+                        .phone_sheet(&palette)
+                        .show_sheet(|ui| match song {
                             Some(track) => widgets::item_menu(
                                 ui,
                                 app,
@@ -322,6 +348,33 @@ fn quick_access(app: &mut App, ui: &mut egui::Ui) {
             }
         });
     }
+    ui.spacing_mut().item_spacing.y = row_gap;
+}
+
+/// A phone tile's name: up to two lines, centred on the tile, ending in an
+/// ellipsis when it runs longer.
+fn paint_two_lines(ui: &egui::Ui, rect: Rect, text: &str, colour: egui::Color32) {
+    // The app's bidi layout, so a name mixing directions reads in order
+    // and a right-to-left one sits at the right.
+    let galley = crate::bidi::layout(
+        ui.painter(),
+        text,
+        theme::bold(13.0),
+        colour,
+        rect.width(),
+        2,
+        Some('…'),
+    );
+    let top = rect.center().y - galley.size().y / 2.0;
+    let line = Rect::from_min_size(
+        pos2(rect.left(), top),
+        egui::vec2(rect.width(), galley.size().y),
+    );
+    ui.painter().with_clip_rect(rect).galley(
+        crate::bidi::galley_pos(line, &galley),
+        galley,
+        colour,
+    );
 }
 
 /// Renders session Home cards or approximate fallback cards in the same shelf.
@@ -446,7 +499,8 @@ fn release_card(app: &mut App, ui: &mut egui::Ui, album: &Album) {
     egui::Popup::context_menu(&card.response)
         .id(ui.make_persistent_id(("home-new-releases-menu", &album.uri)))
         .frame(widgets::menu_frame(&palette))
-        .show(|ui| {
+        .phone_sheet(&palette)
+        .show_sheet(|ui| {
             widgets::context_menu_items(ui, app, &album.uri, &album.name, None);
         });
 }
@@ -492,7 +546,8 @@ fn playlist_cards(app: &mut App, ui: &mut egui::Ui, menu: &str, playlists: &[Pla
         egui::Popup::context_menu(&card.response)
             .id(ui.make_persistent_id((menu, &playlist.uri)))
             .frame(widgets::menu_frame(&palette))
-            .show(|ui| {
+            .phone_sheet(&palette)
+            .show_sheet(|ui| {
                 let owned = app.user_id().is_some_and(|id| playlist.owned_by(id));
                 widgets::context_menu_items(
                     ui,
@@ -580,7 +635,8 @@ fn recently_played(app: &mut App, ui: &mut egui::Ui) {
                 egui::Popup::context_menu(&card.response)
                     .id(ui.make_persistent_id(("home-recently_played-menu", &track.uri)))
                     .frame(widgets::menu_frame(&palette))
-                    .show(|ui| {
+                    .phone_sheet(&palette)
+                    .show_sheet(|ui| {
                         widgets::item_menu(
                             ui,
                             app,
@@ -674,6 +730,37 @@ pub(crate) fn podcast_episodes(
         .collect()
 }
 
+/// The Podcasts view with no episodes to show: a word and a way to
+/// Search, where shows are found.
+fn podcasts_empty(app: &mut App, ui: &mut egui::Ui) {
+    let palette = app.palette;
+    let locale = app.locale;
+    widgets::empty_state(
+        ui,
+        &palette,
+        Icon::Mic,
+        &gettext(locale, "No podcasts yet"),
+        &gettext(
+            locale,
+            "Follow a podcast and its new episodes show up here.",
+        ),
+    );
+    ui.add_space(16.0);
+    ui.vertical_centered(|ui| {
+        let find = egui::Button::new(
+            egui::RichText::new(gettext(locale, "Find podcasts"))
+                .font(theme::bold(15.0))
+                .color(egui::Color32::BLACK),
+        )
+        .fill(egui::Color32::WHITE)
+        .corner_radius(24.0)
+        .min_size(egui::vec2(0.0, 44.0));
+        if ui.add(find).clicked() {
+            app.actions.push(Action::FocusSearch);
+        }
+    });
+}
+
 fn podcasts(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
     let episodes = podcast_episodes(
@@ -682,6 +769,11 @@ fn podcasts(app: &mut App, ui: &mut egui::Ui) {
         jiff::Zoned::now().date(),
     );
     if episodes.is_empty() {
+        // Under All the shelf just stays away; the Podcasts view alone
+        // says why it is empty and where to find some.
+        if app.home_shelves == HomeShelves::Podcasts && app.home.podcasts_answered {
+            podcasts_empty(app, ui);
+        }
         return;
     }
     widgets::shelf(
@@ -728,7 +820,8 @@ fn podcasts(app: &mut App, ui: &mut egui::Ui) {
                 egui::Popup::context_menu(&card.response)
                     .id(ui.make_persistent_id(("home-podcasts-menu", &episode.uri)))
                     .frame(widgets::menu_frame(&palette))
-                    .show(|ui| {
+                    .phone_sheet(&palette)
+                    .show_sheet(|ui| {
                         widgets::item_menu(
                             ui,
                             app,
@@ -809,7 +902,8 @@ fn top_artists(app: &mut App, ui: &mut egui::Ui) {
                 egui::Popup::context_menu(&card.response)
                     .id(ui.make_persistent_id(("home-top_artists-menu", &artist.uri)))
                     .frame(widgets::menu_frame(&palette))
-                    .show(|ui| {
+                    .phone_sheet(&palette)
+                    .show_sheet(|ui| {
                         widgets::context_menu_items(ui, app, &artist.uri, &artist.name, None);
                     });
             }
@@ -873,6 +967,7 @@ fn track_list(
             TrackRow {
                 index,
                 number: None,
+                ranked: false,
                 item: &item,
                 context: &context,
                 show_cover: !app.settings.tracklist_compact,
@@ -952,6 +1047,7 @@ fn top_tracks(app: &mut App, ui: &mut egui::Ui) {
             TrackRow {
                 index,
                 number: None,
+                ranked: false,
                 item: &item,
                 context: &context,
                 show_cover: !app.settings.tracklist_compact,

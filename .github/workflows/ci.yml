@@ -115,6 +115,8 @@ jobs:
         run: python3 packaging/test-launchers.py
       - name: Release name migration regressions
         run: python3 packaging/test-release-names.py
+      - name: Android crawler safety regressions
+        run: python3 android/test-crawl.py
       - name: Clippy (default features)
         run: mbx clippy --locked --all-targets -- -D warnings
       - name: Clippy (all features)

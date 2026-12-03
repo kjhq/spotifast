@@ -82,11 +82,13 @@ fn eq_preset_controls(app: &mut App, ui: &mut egui::Ui, current: Option<&str>) {
                 widgets::text_edit(
                     ui,
                     locale,
-                    egui::TextEdit::singleline(&mut name)
-                        .hint_text(gettext(locale, "Preset name"))
-                        .font(theme::regular(14.0))
-                        .frame(egui::Frame::NONE)
-                        .desired_width(160.0),
+                    crate::ui::widgets::finger_field(
+                        egui::TextEdit::singleline(&mut name)
+                            .hint_text(gettext(locale, "Preset name"))
+                            .font(theme::regular(14.0))
+                            .frame(egui::Frame::NONE)
+                            .desired_width(160.0),
+                    ),
                 )
             })
             .inner;
@@ -461,6 +463,9 @@ pub(super) fn spotify_access_control(app: &mut App, ui: &mut egui::Ui) {
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
     let locale = app.locale;
+    // A phone has no tray, windows, keyboard shortcuts, folders to open or
+    // desktop programs: their settings stay off it.
+    let desktop = !cfg!(target_os = "android") && !super::phone::enabled();
     ui.add_space(8.0);
     theme::text(
         ui,
@@ -505,7 +510,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         &soloist,
         &gettext(locale, "Playback lossless setup key download updates"),
     );
-    if soloist_keywords || section_matches(&needle, &soloist, &soloist_rows) {
+    if desktop && (soloist_keywords || section_matches(&needle, &soloist, &soloist_rows)) {
         any_visible = true;
         // A word only the section knows shows it whole.
         let rows_needle = if soloist_keywords {
@@ -648,15 +653,22 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                         widgets::text_edit(
                             ui,
                             app.locale,
-                            egui::TextEdit::singleline(&mut client_id)
-                                .id(egui::Id::new("personal-web-client-id"))
-                                .hint_text(
-                                    egui::RichText::new(gettext(locale, "Client ID"))
-                                        .color(palette.dim),
-                                )
-                                .font(theme::regular(13.0))
-                                .frame(egui::Frame::NONE)
-                                .desired_width(200.0),
+                            crate::ui::widgets::finger_field(
+                                egui::TextEdit::singleline(&mut client_id)
+                                    .id(egui::Id::new("personal-web-client-id"))
+                                    .hint_text(
+                                        egui::RichText::new(gettext(locale, "Client ID"))
+                                            .color(palette.dim),
+                                    ),
+                            )
+                            .font(theme::regular(13.0))
+                            .frame(egui::Frame::NONE)
+                            // The width of the screen on a phone, under its text.
+                            .desired_width(if desktop {
+                                200.0
+                            } else {
+                                ui.available_width()
+                            }),
                         )
                     })
                     .inner;
@@ -704,7 +716,11 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let (status, detail, action) = match &app.local_playback {
         crate::backend::LocalPlayback::Ready { .. } => (
             pgettext(locale, "playback status", "Ready"),
-            gettext(locale, "This computer is a Spotify Connect device."),
+            if desktop {
+                gettext(locale, "This computer is a Spotify Connect device.")
+            } else {
+                gettext(locale, "This phone is a Spotify Connect device.")
+            },
             None,
         ),
         crate::backend::LocalPlayback::Authorizing => (
@@ -742,7 +758,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let built_in = !app.settings.soloist_enabled;
     let audio_processing = app.audio_processing_available();
     let visualizers = app.visualizers_available();
-    let playback = if built_in {
+    let playback = if built_in && !desktop {
+        gettext(locale, "Playback on this phone")
+    } else if built_in {
         gettext(locale, "Playback on this computer")
     } else {
         gettext(locale, "Application")
@@ -763,9 +781,10 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         start_choice,
         app.settings.keep_playing_in_background,
     );
-    let start_available = app
-        .autostart
-        .is_some_and(|state| state != fastframe_autostart::State::Unsupported);
+    let start_available = desktop
+        && app
+            .autostart
+            .is_some_and(|state| state != fastframe_autostart::State::Unsupported);
     let mut playback_rows = [
         RowText::new(
             // Translators: {status} is a playback state such as Ready or Not set up.
@@ -774,7 +793,11 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         ),
         RowText::new(
             gettext(locale, "Device name"),
-            gettext(locale, "How this computer appears in Spotify Connect."),
+            if desktop {
+                gettext(locale, "How this computer appears in Spotify Connect.")
+            } else {
+                gettext(locale, "How this phone appears in Spotify Connect.")
+            },
         ),
         RowText::new(
             gettext(locale, "Audio quality"),
@@ -806,7 +829,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 ),
             )
             .to_owned(),
-        ),
+        )
+        .when(desktop),
         RowText::new(
             gettext(locale, "Output buffer"),
             gettext(
@@ -829,7 +853,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             ),
         )
         .when(cfg!(target_os = "macos")),
-        RowText::new(gettext(locale, "Local files"), local_files_detail(app)),
+        // Android has no folder picker here yet: the button would do nothing.
+        RowText::new(gettext(locale, "Local files"), local_files_detail(app)).when(desktop),
         RowText::new(
             show_in_dock.clone(),
             gettext(
@@ -843,7 +868,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             gettext(locale, "Tray icon"),
             gettext(locale, "White or black can match your panel or taskbar."),
         )
-        .when(!cfg!(target_os = "macos")),
+        .when(desktop && !cfg!(target_os = "macos")),
         RowText::new(start_with_computer.clone(), start_detail).when(start_available),
     ];
     for index in [0, 1, 2, 3, 4, 5, 7, 8, 9, 10, 12] {
@@ -879,10 +904,21 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                         widgets::text_edit(
                             ui,
                             locale,
-                            egui::TextEdit::singleline(&mut app.settings.device_name)
-                                .font(theme::regular(14.0))
-                                .frame(egui::Frame::NONE)
-                                .desired_width(200.0),
+                            crate::ui::widgets::finger_field(
+                                egui::TextEdit::singleline(&mut app.settings.device_name)
+                                    .hint_text(
+                                        egui::RichText::new(gettext(locale, "Device name"))
+                                            .color(palette.dim),
+                                    )
+                                    .font(theme::regular(14.0))
+                                    .frame(egui::Frame::NONE)
+                                    // The width of the screen on a phone, under its text.
+                                    .desired_width(if desktop {
+                                        200.0
+                                    } else {
+                                        ui.available_width()
+                                    }),
+                            ),
                         )
                     })
                     .inner;
@@ -947,57 +983,100 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     }
                 },
             );
-            filtered_row(ui, &palette, &needle, &playback, &playback_rows[3], |ui| {
-                if widgets::switch(
-                    ui,
-                    &palette,
-                    &normalize_volume,
-                    &mut app.settings.normalisation,
-                )
-                .changed()
-                {
-                    changed = true;
-                    playback_dirty = true;
-                }
-            });
-            filtered_row(ui, &palette, &needle, &playback, &playback_rows[4], |ui| {
-                if widgets::switch(ui, &palette, &autoplay, &mut app.settings.autoplay).changed() {
-                    changed = true;
-                    playback_dirty = true;
-                }
-            });
-            filtered_row(ui, &palette, &needle, &playback, &playback_rows[5], |ui| {
-                if widgets::switch(ui, &palette, &gapless, &mut app.settings.gapless).changed() {
-                    changed = true;
-                    playback_dirty = true;
-                }
-            });
-            filtered_row(ui, &palette, &needle, &playback, &playback_rows[6], |ui| {
-                if widgets::switch(
-                    ui,
-                    &palette,
-                    &keep_playing,
-                    &mut app.settings.keep_playing_in_background,
-                )
-                .changed()
-                {
-                    changed = true;
-                }
-            });
+            filtered_row_sized(
+                ui,
+                &palette,
+                &needle,
+                &playback,
+                &playback_rows[3],
+                widgets::SWITCH_WIDTH,
+                |ui| {
+                    if widgets::switch(
+                        ui,
+                        &palette,
+                        &normalize_volume,
+                        &mut app.settings.normalisation,
+                    )
+                    .changed()
+                    {
+                        changed = true;
+                        playback_dirty = true;
+                    }
+                },
+            );
+            filtered_row_sized(
+                ui,
+                &palette,
+                &needle,
+                &playback,
+                &playback_rows[4],
+                widgets::SWITCH_WIDTH,
+                |ui| {
+                    if widgets::switch(ui, &palette, &autoplay, &mut app.settings.autoplay)
+                        .changed()
+                    {
+                        changed = true;
+                        playback_dirty = true;
+                    }
+                },
+            );
+            filtered_row_sized(
+                ui,
+                &palette,
+                &needle,
+                &playback,
+                &playback_rows[5],
+                widgets::SWITCH_WIDTH,
+                |ui| {
+                    if widgets::switch(ui, &palette, &gapless, &mut app.settings.gapless).changed()
+                    {
+                        changed = true;
+                        playback_dirty = true;
+                    }
+                },
+            );
+            filtered_row_sized(
+                ui,
+                &palette,
+                &needle,
+                &playback,
+                &playback_rows[6],
+                widgets::SWITCH_WIDTH,
+                |ui| {
+                    if widgets::switch(
+                        ui,
+                        &palette,
+                        &keep_playing,
+                        &mut app.settings.keep_playing_in_background,
+                    )
+                    .changed()
+                    {
+                        changed = true;
+                    }
+                },
+            );
             // Applied by the app's next pass (App::sync_dock_icon).
             #[cfg(target_os = "macos")]
-            filtered_row(ui, &palette, &needle, &playback, &playback_rows[13], |ui| {
-                if widgets::switch(
-                    ui,
-                    &palette,
-                    &show_in_dock,
-                    &mut app.settings.mac_show_in_dock,
-                )
-                .changed()
-                {
-                    changed = true;
-                }
-            });
+            filtered_row_sized(
+                ui,
+                &palette,
+                &needle,
+                &playback,
+                &playback_rows[13],
+                widgets::SWITCH_WIDTH,
+                |ui| {
+                    if widgets::switch(
+                        ui,
+                        &palette,
+                        &show_in_dock,
+                        &mut app.settings.mac_show_in_dock,
+                    )
+                    .changed()
+                    {
+                        changed = true;
+                    }
+                },
+            );
             {
                 use crate::settings::TrayIcon;
                 let choices = [
@@ -1065,18 +1144,26 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 );
             }
             #[cfg(target_os = "macos")]
-            filtered_row(ui, &palette, &needle, &playback, &playback_rows[11], |ui| {
-                if widgets::switch(
-                    ui,
-                    &palette,
-                    &gettext(locale, "MacBook notch widget"),
-                    &mut app.settings.mac_notch_widget,
-                )
-                .changed()
-                {
-                    changed = true;
-                }
-            });
+            filtered_row_sized(
+                ui,
+                &palette,
+                &needle,
+                &playback,
+                &playback_rows[11],
+                widgets::SWITCH_WIDTH,
+                |ui| {
+                    if widgets::switch(
+                        ui,
+                        &palette,
+                        &gettext(locale, "MacBook notch widget"),
+                        &mut app.settings.mac_notch_widget,
+                    )
+                    .changed()
+                    {
+                        changed = true;
+                    }
+                },
+            );
             #[cfg(windows)]
             filtered_row(ui, &palette, &needle, &playback, &playback_rows[7], |ui| {
                 ui.horizontal(|ui| {
@@ -1200,8 +1287,11 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let sidebar_compact = gettext(locale, "Compact library sidebar");
     let tracklist_compact = gettext(locale, "Compact track list");
     let middle_click = gettext(locale, "Middle-click autoscroll");
+    // A phone has no middle button.
+    let show_autoscroll = cfg!(target_os = "linux") && !super::phone::enabled();
     let custom_titlebar = gettext(locale, "Custom title bar");
-    let show_custom_titlebar = cfg!(target_os = "linux") || app.windows_controls_visible();
+    let show_custom_titlebar =
+        !super::phone::enabled() && (cfg!(target_os = "linux") || app.windows_controls_visible());
     let player_bar_vis = gettext(locale, "Player bar visualizer");
     let player_bar_vis_click = gettext(locale, "Click player bar to change visualizer");
     // Follow system's own light and dark palettes. Omarchy's palette already
@@ -1213,17 +1303,31 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         let (title, usage) = match base {
             fastframe_theme::Base::Light => (
                 gettext(locale, "Light mode theme"),
-                gettext(
-                    locale,
-                    "Used while your computer is in light mode. Only light themes are listed.",
-                ),
+                if desktop {
+                    gettext(
+                        locale,
+                        "Used while your computer is in light mode. Only light themes are listed.",
+                    )
+                } else {
+                    gettext(
+                        locale,
+                        "Used while your phone is in light mode. Only light themes are listed.",
+                    )
+                },
             ),
             fastframe_theme::Base::Dark => (
                 gettext(locale, "Dark mode theme"),
-                gettext(
-                    locale,
-                    "Used while your computer is in dark mode. Only dark themes are listed.",
-                ),
+                if desktop {
+                    gettext(
+                        locale,
+                        "Used while your computer is in dark mode. Only dark themes are listed.",
+                    )
+                } else {
+                    gettext(
+                        locale,
+                        "Used while your phone is in dark mode. Only dark themes are listed.",
+                    )
+                },
             ),
         };
         let detail = theme::pair_detail(&app.custom_themes, locale, &app.settings.theme_pair, base);
@@ -1241,10 +1345,14 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             } else if app.custom_themes.follows_omarchy() {
                 gettext(locale, "Follow system uses your Omarchy colours.")
             } else {
-                gettext(
-                    locale,
-                    "Follow system uses your desktop's light or dark appearance.",
-                )
+                if desktop {
+                    gettext(
+                        locale,
+                        "Follow system uses your desktop's light or dark appearance.",
+                    )
+                } else {
+                    gettext(locale, "Follow system uses your phone's light or dark mode.")
+                }
             }
         }),
         RowText::new(
@@ -1257,24 +1365,30 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         RowText::new(
             sidebar_compact.clone(),
             gettext(locale, "Show names without covers in the sidebar."),
-        ),
+        )
+        .when(desktop),
         RowText::new(
             tracklist_compact.clone(),
             gettext(locale, "Show each track on one line without a cover."),
-        ),
+        )
+        .when(desktop),
         RowText::new(
             gettext(locale, "Interface zoom"),
-            super::keys::platform_shortcut(
-                &gettext(
-                    locale,
-                    "Ctrl+Plus and Ctrl+Minus work anywhere; Ctrl+0 resets.",
-                ),
-                &gettext(
-                    locale,
-                    "Cmd+Plus and Cmd+Minus work anywhere; Cmd+0 resets.",
-                ),
-            )
-            .to_owned(),
+            if desktop {
+                super::keys::platform_shortcut(
+                    &gettext(
+                        locale,
+                        "Ctrl+Plus and Ctrl+Minus work anywhere; Ctrl+0 resets.",
+                    ),
+                    &gettext(
+                        locale,
+                        "Cmd+Plus and Cmd+Minus work anywhere; Cmd+0 resets.",
+                    ),
+                )
+                .to_owned()
+            } else {
+                gettext(locale, "Makes everything larger or smaller.").into_owned()
+            },
         ),
         RowText::new(
             middle_click.clone(),
@@ -1283,7 +1397,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 "Middle-click a list, then move the pointer to scroll it. Off by default, because a middle click usually pastes on Linux.",
             ),
         )
-        .when(cfg!(target_os = "linux")),
+        .when(show_autoscroll),
         RowText::new(
             custom_titlebar.clone(),
             gettext(
@@ -1313,8 +1427,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         pair_row(fastframe_theme::Base::Light),
         pair_row(fastframe_theme::Base::Dark),
     ];
+    // The phone's mini player draws no visualizer.
     for index in [7, 8, 9] {
-        appearance_rows[index].available &= visualizers;
+        appearance_rows[index].available &= visualizers && desktop;
     }
     if section_matches(&needle, &appearance, &appearance_rows) {
         any_visible = true;
@@ -1338,10 +1453,14 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                             .as_deref()
                             .map(|filename| fastframe_theme::display_name(filename).into())
                             .unwrap_or_else(|| app.settings.theme.label(locale));
-                        let response = egui::ComboBox::from_id_salt("appearance_theme")
-                            .selected_text(selected.as_ref())
-                            .width(200.0_f32.min(ui.available_width()))
-                            .show_ui(ui, |ui| {
+                        let response = widgets::choice_box(
+                            ui,
+                            &palette,
+                            "appearance_theme",
+                            theme_title.as_ref(),
+                            selected.as_ref(),
+                            200.0_f32.min(ui.available_width()),
+                            |ui| {
                                 for choice in ThemeChoice::ALL {
                                     if ui
                                         .selectable_label(
@@ -1370,8 +1489,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                                             .push(Action::SetCustomTheme(theme.filename.clone()));
                                     }
                                 }
-                            });
-                        response.response.widget_info(|| {
+                            },
+                        );
+                        response.widget_info(|| {
                             let mut info = egui::WidgetInfo::labeled(
                                 egui::WidgetType::ComboBox,
                                 ui.is_enabled(),
@@ -1405,7 +1525,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                         let both = theme::soft_button_width(ui, guide)
                             + theme::soft_button_width(ui, folder)
                             + gap;
-                        if ui.available_width() >= both {
+                        if !desktop {
+                            // No folder a phone's owner can put a theme in.
+                        } else if ui.available_width() >= both {
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = gap;
                                 buttons(ui);
@@ -1425,12 +1547,13 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     pair_picker(app, ui, base, &row.title);
                 });
             }
-            filtered_row(
+            filtered_row_sized(
                 ui,
                 &palette,
                 &needle,
                 &appearance,
                 &appearance_rows[1],
+                widgets::SWITCH_WIDTH,
                 |ui| {
                     if widgets::switch(
                         ui,
@@ -1499,12 +1622,13 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     },
                 );
             }
-            filtered_row(
+            filtered_row_sized(
                 ui,
                 &palette,
                 &needle,
                 &appearance,
                 &appearance_rows[8],
+                widgets::SWITCH_WIDTH,
                 |ui| {
                     if widgets::switch(
                         ui,
@@ -1537,12 +1661,13 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     }
                 },
             );
-            filtered_row(
+            filtered_row_sized(
                 ui,
                 &palette,
                 &needle,
                 &appearance,
                 &appearance_rows[2],
+                widgets::SWITCH_WIDTH,
                 |ui| {
                     if widgets::switch(
                         ui,
@@ -1556,12 +1681,13 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     }
                 },
             );
-            filtered_row(
+            filtered_row_sized(
                 ui,
                 &palette,
                 &needle,
                 &appearance,
                 &appearance_rows[3],
+                widgets::SWITCH_WIDTH,
                 |ui| {
                     if widgets::switch(
                         ui,
@@ -1605,13 +1731,14 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     });
                 },
             );
-            if cfg!(target_os = "linux") {
-                filtered_row(
+            if show_autoscroll {
+                filtered_row_sized(
                     ui,
                     &palette,
                     &needle,
                     &appearance,
                     &appearance_rows[5],
+                    widgets::SWITCH_WIDTH,
                     |ui| {
                         if widgets::switch(
                             ui,
@@ -1660,16 +1787,26 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             ui,
             &palette,
             &pgettext(locale, "proxy", "Mode"),
-            &gettext(
-                locale,
-                "Off ignores environment variables. System uses them, and the OS proxy on macOS and Windows.",
-            ),
+            &if cfg!(target_os = "android") {
+                // Android has no proxy variables or desktop proxy to follow;
+                // a desktop in the phone layout still has its own.
+                gettext(
+                    locale,
+                    "Off and System connect directly. HTTP and SOCKS5 go through the proxy set below.",
+                )
+            } else {
+                gettext(
+                    locale,
+                    "Off ignores environment variables. System uses them, and the OS proxy on macOS and Windows.",
+                )
+            },
             |_| {},
         );
         // The row's control slot is right-to-left and too narrow for four
-        // choices; they sit on this line so they read Off, System, HTTP, SOCKS5.
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
+        // choices; they sit on this line so they read Off, System, HTTP, SOCKS5,
+        // and wrap onto the next on a screen too narrow for all four.
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
             for choice in ProxyMode::ALL {
                 if theme::soft_button(
                     ui,
@@ -1727,6 +1864,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 &palette,
                 &match app.settings.proxy_mode {
                     ProxyMode::Off => gettext(locale, "Not using a proxy."),
+                    ProxyMode::System if cfg!(target_os = "android") => {
+                        gettext(locale, "Not using a proxy.")
+                    }
                     ProxyMode::System => gettext(locale, "Using the system proxy."),
                     ProxyMode::Http | ProxyMode::Socks => "".into(),
                 },
@@ -1823,7 +1963,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             ),
         ),
     ];
-    if section_matches(&needle, &mini_player, &mini_rows) {
+    if desktop && section_matches(&needle, &mini_player, &mini_rows) {
         any_visible = true;
         section(ui, &palette, &mini_player, |ui| {
             filtered_row(ui, &palette, &needle, &mini_player, &mini_rows[0], |ui| {
@@ -2122,7 +2262,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 .join(" "),
         ),
     ];
-    if visualizers && section_matches(&needle, "MilkDrop", &milkdrop_rows) {
+    if desktop && visualizers && section_matches(&needle, "MilkDrop", &milkdrop_rows) {
         any_visible = true;
         section(ui, &palette, "MilkDrop", |ui| {
             filtered_row(ui, &palette, &needle, "MilkDrop", &milkdrop_rows[0], |ui| {
@@ -2224,10 +2364,17 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let equalizer_rows = [
         RowText::new(
             equalizer.clone(),
-            gettext(
-                locale,
-                "A ten-band equalizer for playback on this computer. It does not affect other devices.",
-            ),
+            if desktop {
+                gettext(
+                    locale,
+                    "A ten-band equalizer for playback on this computer. It does not affect other devices.",
+                )
+            } else {
+                gettext(
+                    locale,
+                    "A ten-band equalizer for playback on this phone. It does not affect other devices.",
+                )
+            },
         ),
         RowText::new(
             format!(
@@ -2258,12 +2405,13 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     if audio_processing && section_matches(&needle, &equalizer, &equalizer_rows) {
         any_visible = true;
         section(ui, &palette, &equalizer, |ui| {
-            filtered_row(
+            filtered_row_sized(
                 ui,
                 &palette,
                 &needle,
                 &equalizer,
                 &equalizer_rows[0],
+                widgets::SWITCH_WIDTH,
                 |ui| {
                     let mut on = app.settings.eq_on;
                     if widgets::switch(ui, &palette, &equalizer, &mut on).changed() {
@@ -2310,56 +2458,88 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 ui.add_space(10.0);
                 eq_curve(ui, &palette, &crate::app::eq_settings(&app.settings));
                 ui.add_space(10.0);
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 14.0;
-                    let on = app.settings.eq_on;
-                    let mut preamp = app.settings.eq_preamp_db;
-                    if eq_slider(
-                        ui,
-                        &palette,
-                        // Translators: short label under the equalizer's preamplifier slider.
-                        &pgettext(locale, "equalizer", "Pre"),
-                        &mut preamp,
-                        on,
-                    ) {
-                        app.actions.push(Action::SetEqPreamp(preamp));
-                    }
-                    for (band, hz) in crate::eq::BANDS.iter().enumerate() {
-                        let mut gain = app.settings.eq_bands_db[band];
-                        if eq_slider(ui, &palette, &hertz(*hz), &mut gain, on) {
-                            app.actions.push(Action::SetEqBand(band, gain));
+                let mut sliders = |ui: &mut egui::Ui| {
+                    ui.horizontal(|ui| {
+                        // Eleven sliders across what the screen has, at most
+                        // 30 wide and 14 apart.
+                        let count = crate::eq::BANDS.len() as f32 + 1.0;
+                        let room = ui.available_width();
+                        let slider = ((room - (count - 1.0) * 4.0) / count).clamp(20.0, 30.0);
+                        let gap = ((room - count * slider) / (count - 1.0)).clamp(0.0, 14.0);
+                        ui.spacing_mut().item_spacing.x = gap;
+                        let on = app.settings.eq_on;
+                        let mut preamp = app.settings.eq_preamp_db;
+                        if eq_slider(
+                            ui,
+                            &palette,
+                            // Translators: short label under the equalizer's preamplifier slider.
+                            &pgettext(locale, "equalizer", "Pre"),
+                            &mut preamp,
+                            on,
+                            slider,
+                        ) {
+                            app.actions.push(Action::SetEqPreamp(preamp));
                         }
-                    }
-                });
+                        for (band, hz) in crate::eq::BANDS.iter().enumerate() {
+                            let mut gain = app.settings.eq_bands_db[band];
+                            if eq_slider(ui, &palette, &hertz(*hz), &mut gain, on, slider) {
+                                app.actions.push(Action::SetEqBand(band, gain));
+                            }
+                        }
+                    });
+                };
+                // Below eleven of the narrowest sliders' width the row
+                // scrolls sideways, so every band stays in reach.
+                let count = crate::eq::BANDS.len() as f32 + 1.0;
+                if ui.available_width() >= count * 20.0 {
+                    sliders(ui);
+                } else {
+                    let touch = super::phone::enabled() || super::touch::finger(ui.ctx());
+                    super::touch::horizontal(
+                        ui,
+                        "eq-bands",
+                        egui::ScrollArea::horizontal().id_salt("eq-bands"),
+                        touch,
+                        sliders,
+                    );
+                }
             }
         });
     }
 
     let storage = gettext(locale, "Storage");
+    // A phone's app folders mean nothing to its owner, who cannot open
+    // them, so the phone says where in words.
+    let stored_in = |folder: std::path::PathBuf| {
+        if desktop {
+            // Translators: {folder} is the path of a cache folder.
+            gettext(locale, "Stored in {folder}").replace("{folder}", &folder.display().to_string())
+        } else {
+            gettext(locale, "Stored on this phone.").into_owned()
+        }
+    };
     let mut storage_rows = [
         RowText::new(
             gettext(locale, "Artwork cache"),
-            // Translators: {folder} is the path of a cache folder.
-            gettext(locale, "Stored in {folder}")
-                .replace("{folder}", &app.dirs.art_cache_dir().display().to_string()),
+            stored_in(app.dirs.art_cache_dir()),
         ),
-        RowText::new(
-            audio_cache.clone(),
-            // Translators: {folder} is the path of a cache folder.
-            gettext(locale, "Stored in {folder}").replace(
-                "{folder}",
-                &app.dirs.audio_cache_dir().display().to_string(),
-            ),
-        )
-        .when(built_in),
+        RowText::new(audio_cache.clone(), stored_in(app.dirs.audio_cache_dir())).when(built_in),
         RowText::new(
             gettext(locale, "Play history"),
-            gettext(
-                locale,
-                // Translators: {file} is the path of the play history file.
-                "Tracks played here are stored in {file}. This file is never uploaded.",
-            )
-            .replace("{file}", &app.dirs.history_file().display().to_string()),
+            if desktop {
+                gettext(
+                    locale,
+                    // Translators: {file} is the path of the play history file.
+                    "Tracks played here are stored in {file}. This file is never uploaded.",
+                )
+                .replace("{file}", &app.dirs.history_file().display().to_string())
+            } else {
+                gettext(
+                    locale,
+                    "Songs played here are kept on this phone and never uploaded.",
+                )
+                .into_owned()
+            },
         ),
         RowText::new(
             gettext(locale, "Sign-in"),
@@ -2446,33 +2626,52 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             ),
         ),
     ];
-    if section_matches(&needle, &updates, &update_rows) {
+    // The updater installs desktop packages; a phone updates its app
+    // elsewhere. A computer in the phone layout still updates itself, so
+    // its choices stay.
+    if !cfg!(target_os = "android") && section_matches(&needle, &updates, &update_rows) {
         any_visible = true;
         section(ui, &palette, &updates, |ui| {
-            filtered_row(ui, &palette, &needle, &updates, &update_rows[0], |ui| {
-                if widgets::switch(
-                    ui,
-                    &palette,
-                    &update_checks,
-                    &mut app.settings.check_for_updates,
-                )
-                .changed()
-                {
-                    changed = true;
-                }
-            });
-            filtered_row(ui, &palette, &needle, &updates, &update_rows[1], |ui| {
-                if widgets::switch(
-                    ui,
-                    &palette,
-                    &update_automatically_label,
-                    &mut app.settings.update_automatically,
-                )
-                .changed()
-                {
-                    changed = true;
-                }
-            });
+            filtered_row_sized(
+                ui,
+                &palette,
+                &needle,
+                &updates,
+                &update_rows[0],
+                widgets::SWITCH_WIDTH,
+                |ui| {
+                    if widgets::switch(
+                        ui,
+                        &palette,
+                        &update_checks,
+                        &mut app.settings.check_for_updates,
+                    )
+                    .changed()
+                    {
+                        changed = true;
+                    }
+                },
+            );
+            filtered_row_sized(
+                ui,
+                &palette,
+                &needle,
+                &updates,
+                &update_rows[1],
+                widgets::SWITCH_WIDTH,
+                |ui| {
+                    if widgets::switch(
+                        ui,
+                        &palette,
+                        &update_automatically_label,
+                        &mut app.settings.update_automatically,
+                    )
+                    .changed()
+                    {
+                        changed = true;
+                    }
+                },
+            );
         });
     }
 
@@ -2509,11 +2708,14 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                         theme::semibold(15.0),
                         palette.text,
                     );
-                    theme::text(
-                        ui,
-                        built_with.as_ref(),
-                        theme::regular(13.0),
-                        palette.secondary,
+                    // Wraps on a narrow screen rather than widening the page.
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(built_with.as_ref())
+                                .font(theme::regular(13.0))
+                                .color(palette.secondary),
+                        )
+                        .wrap(),
                     );
                 });
             });
@@ -2525,8 +2727,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 } else {
                     &check_for_updates
                 };
-                if theme::soft_button(ui, &palette, Some(Icon::Refresh), check_label, false)
-                    .clicked()
+                if desktop
+                    && theme::soft_button(ui, &palette, Some(Icon::Refresh), check_label, false)
+                        .clicked()
                     && !app.update_checking
                 {
                     app.actions.push(Action::CheckForUpdates);
@@ -2543,7 +2746,14 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     app.actions
                         .push(Action::OpenUrl(RELEASE_NOTES_URL.to_owned()));
                 }
-                if theme::soft_button(ui, &palette, Some(Icon::Info), &keyboard_shortcuts, false)
+                if desktop
+                    && theme::soft_button(
+                        ui,
+                        &palette,
+                        Some(Icon::Info),
+                        &keyboard_shortcuts,
+                        false,
+                    )
                     .clicked()
                 {
                     app.actions.push(Action::ShowDialog(Dialog::Shortcuts));
@@ -2709,10 +2919,15 @@ fn pair_picker(app: &mut App, ui: &mut egui::Ui, base: fastframe_theme::Base, na
         fastframe_theme::Base::Light => "appearance_light_theme",
         fastframe_theme::Base::Dark => "appearance_dark_theme",
     };
-    let response = egui::ComboBox::from_id_salt(salt)
-        .selected_text(selected.as_ref())
-        .width(200.0_f32.min(ui.available_width()))
-        .show_ui(ui, |ui| {
+    let palette = app.palette;
+    let response = widgets::choice_box(
+        ui,
+        &palette,
+        salt,
+        name,
+        selected.as_ref(),
+        200.0_f32.min(ui.available_width()),
+        |ui| {
             if ui
                 .selectable_label(current.is_none(), own.as_ref())
                 .clicked()
@@ -2735,8 +2950,9 @@ fn pair_picker(app: &mut App, ui: &mut egui::Ui, base: fastframe_theme::Base, na
                         .push(Action::SetPairTheme(base, Some(theme.filename.clone())));
                 }
             }
-        });
-    response.response.widget_info(|| {
+        },
+    );
+    response.widget_info(|| {
         let mut info = egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, ui.is_enabled(), name);
         info.current_text_value = Some(selected.to_string());
         info
@@ -2754,19 +2970,34 @@ fn hertz(hz: f32) -> String {
 /// One vertical slider in the app's own style: the track filled from
 /// 0 dB, the handle in the middle when flat, a double-click to put it
 /// back there. Returns whether it moved.
-fn eq_slider(ui: &mut egui::Ui, palette: &Palette, label: &str, value: &mut f32, on: bool) -> bool {
+/// Whether a drag may set a slider's gain: always with a mouse, phone
+/// layout or not; with a finger only once it has gone up or down, so a
+/// sideways swipe through the bands scrolls them and leaves every gain
+/// where it was.
+fn slider_drag_allowed(ctx: &egui::Context) -> bool {
+    !super::touch::finger(ctx) || super::touch::axis(ctx) == Some(super::touch::Axis::Vertical)
+}
+
+fn eq_slider(
+    ui: &mut egui::Ui,
+    palette: &Palette,
+    label: &str,
+    value: &mut f32,
+    on: bool,
+    width: f32,
+) -> bool {
     use egui::{Rect, Stroke, pos2, vec2};
     let range = crate::eq::RANGE_DB;
     ui.vertical(|ui| {
         let (rect, response) =
-            ui.allocate_exact_size(vec2(30.0, 118.0), egui::Sense::click_and_drag());
+            ui.allocate_exact_size(vec2(width, 118.0), egui::Sense::click_and_drag());
         let track = Rect::from_center_size(rect.center(), vec2(4.0, rect.height() - 20.0));
         let y_of = |db: f32| track.bottom() - (db + range) / (2.0 * range) * track.height();
         let mut changed = false;
         if response.double_clicked() {
             *value = 0.0;
             changed = true;
-        } else if (response.dragged() || response.clicked())
+        } else if ((response.dragged() && slider_drag_allowed(ui.ctx())) || response.clicked())
             && let Some(pos) = response.interact_pointer_pos()
         {
             let db = (track.bottom() - pos.y) / track.height() * 2.0 * range - range;
@@ -2859,6 +3090,102 @@ fn eq_curve(ui: &mut egui::Ui, palette: &Palette, settings: &crate::eq::EqSettin
 #[cfg(test)]
 mod tests {
     use super::{RELEASE_NOTES_URL, RowText, row_matches, section_matches};
+
+    /// The gain an EQ slider at 0 dB ends at after a drag along `path`
+    /// (one leg after another), by a finger or by the mouse.
+    fn eq_gain_after(path: &[egui::Vec2], finger: bool) -> f32 {
+        use egui::{Pos2, Rect, pos2, vec2};
+        let ctx = egui::Context::default();
+        let mut gain = 0.0_f32;
+        let mut frame = |events: Vec<egui::Event>| {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 400.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    crate::ui::touch::follow(ui.ctx());
+                    let palette = crate::theme::Palette::dark();
+                    super::eq_slider(ui, &palette, "1k", &mut gain, true, 40.0);
+                },
+            )
+            .textures_delta
+            .clear();
+        };
+        let touch = |phase, pos| egui::Event::Touch {
+            device_id: egui::TouchDeviceId(1),
+            id: egui::TouchId(0),
+            phase,
+            pos,
+            force: None,
+        };
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        // Above the handle, which sits at 0 dB in the middle.
+        let from = pos2(20.0, 30.0);
+        frame(Vec::new());
+        let with_touch = |phase, pos, mut events: Vec<egui::Event>| {
+            if finger {
+                events.insert(0, touch(phase, pos));
+            }
+            events
+        };
+        frame(with_touch(
+            egui::TouchPhase::Start,
+            from,
+            vec![egui::Event::PointerMoved(from), button(from, true)],
+        ));
+        let (mut at, mut leg_start) = (from, from);
+        for leg in path {
+            for step in 1..=8 {
+                at = leg_start + *leg * step as f32 / 8.0;
+                frame(with_touch(
+                    egui::TouchPhase::Move,
+                    at,
+                    vec![egui::Event::PointerMoved(at)],
+                ));
+            }
+            leg_start = at;
+        }
+        let mut last = with_touch(egui::TouchPhase::End, at, vec![button(at, false)]);
+        if finger {
+            last.push(egui::Event::PointerGone);
+        }
+        frame(last);
+        gain
+    }
+
+    /// A finger swiping sideways across an equalizer slider leaves its gain
+    /// alone; the same finger dragging up sets it, as the mouse does.
+    #[test]
+    fn a_sideways_swipe_leaves_the_equalizer_alone() {
+        use egui::vec2;
+        assert_eq!(
+            eq_gain_after(&[vec2(120.0, 0.0)], true),
+            0.0,
+            "a swipe changed the gain"
+        );
+        assert!(
+            eq_gain_after(&[vec2(0.0, -20.0)], true) > 0.0,
+            "a drag up did not"
+        );
+    }
+
+    /// A mouse drags a gain however it starts, also in the desktop's phone
+    /// layout, where only a finger's sideways swipe scrolls the bands.
+    #[test]
+    fn a_mouse_sets_the_equalizer_in_the_phone_layout() {
+        use egui::vec2;
+        crate::ui::phone::force_for_test(true);
+        let gain = eq_gain_after(&[vec2(30.0, 0.0), vec2(0.0, -20.0)], false);
+        crate::ui::phone::force_for_test(false);
+        assert!(gain > 0.0, "a mouse drag that started sideways set no gain");
+    }
 
     /// macOS has a menu bar where Linux and Windows have a tray, and the
     /// start-up choices say so (#1006).

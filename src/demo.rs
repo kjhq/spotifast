@@ -307,6 +307,118 @@ const DEMO_LOCAL_FOUND: &str = "spotify:local:Demo+Artist:Home+Recordings:Kitche
 #[cfg(feature = "demo")]
 const DEMO_LOCAL_MISSING: &str = "spotify:local:Demo+Artist:Home+Recordings:Lost+Take:203";
 
+#[cfg(feature = "demo")]
+/// Fills every demo playlist, mix, album, artist and show with songs, so a
+/// tap anywhere on the Android demo opens a whole page rather than one that
+/// loads forever (the demo has no server to answer). Desktop tests keep the
+/// pages `populate` leaves unloaded, to check their loading states.
+pub fn fill_pages(app: &mut App) {
+    let tracks: Vec<Track> = (0..40).map(track).collect();
+    let songs = |seed: usize, count: usize| -> Vec<Track> {
+        (0..count)
+            .map(|index| tracks[(seed * 5 + index * 3) % tracks.len()].clone())
+            .collect()
+    };
+    let lists = (0..PLAYLISTS.len())
+        .map(playlist)
+        .chain((0..TOP_MIXES.len()).map(top_mix));
+    for (seed, list) in lists.enumerate() {
+        let count = 24 + seed % 3 * 8;
+        app.playlist_pages
+            .entry(list.id.clone())
+            .or_insert_with(|| {
+                let mut page_ = PlaylistPage {
+                    playlist: Loadable::Loaded(list),
+                    ..PlaylistPage::default()
+                };
+                page_.items.absorb(
+                    0,
+                    page(
+                        songs(seed, count)
+                            .into_iter()
+                            .map(|track| PlaylistItem {
+                                added_at: Some("2026-08-24T05:00:00Z".into()),
+                                is_local: false,
+                                added_by: None,
+                                item: Some(PlayableItem::Track(track)),
+                                track: None,
+                            })
+                            .collect(),
+                    ),
+                );
+                page_
+            });
+    }
+    for index in 0..ALBUMS.len() {
+        app.album_pages
+            .entry(format!("alb{index}"))
+            .or_insert_with(|| {
+                let mut page_ = AlbumPage {
+                    album: Loadable::Loaded(album(index)),
+                    ..AlbumPage::default()
+                };
+                page_.tracks.absorb(0, page(songs(index, 12)));
+                page_
+            });
+    }
+    for index in 0..ARTISTS.len() {
+        let page_ = app
+            .artist_pages
+            .entry(format!("art{index}"))
+            .or_insert_with(|| ArtistPage {
+                artist: Loadable::Loaded(artist(index)),
+                top_tracks: Loadable::Loaded(songs(index, 10)),
+                related: Loadable::Loaded(
+                    (1..8)
+                        .map(|step| artist((index + step) % ARTISTS.len()))
+                        .collect(),
+                ),
+                ..ArtistPage::default()
+            });
+        // Each filter has its list, as no server answers for one; pages
+        // `populate` made already keep what they hold.
+        for filter in DiscographyFilter::ALL {
+            let kind = match filter {
+                DiscographyFilter::All => None,
+                DiscographyFilter::Albums => Some("album"),
+                DiscographyFilter::Singles => Some("single"),
+                DiscographyFilter::Compilations | DiscographyFilter::AppearsOn => Some("none"),
+            };
+            let mut albums = PagedList::default();
+            albums.absorb(
+                0,
+                page(
+                    (0..ALBUMS.len())
+                        .map(album)
+                        .filter(|album| {
+                            kind.is_none_or(|kind| album.album_type.as_deref() == Some(kind))
+                        })
+                        .collect(),
+                ),
+            );
+            page_
+                .albums
+                .entry(filter.groups().to_string())
+                .or_insert(albums);
+        }
+    }
+    for index in 0..4 {
+        app.show_pages
+            .entry(format!("sh{index}"))
+            .or_insert_with(|| {
+                let mut page_ = ShowPage {
+                    show: Loadable::Loaded(show(index)),
+                    ..ShowPage::default()
+                };
+                page_.episodes.absorb(
+                    0,
+                    page((0..15).map(|episode_| episode(episode_, index)).collect()),
+                );
+                page_
+            });
+    }
+}
+
 /// Makes the third and fifth rows of `playlist:pl1` local files.
 #[cfg(feature = "demo")]
 fn demo_local_rows(app: &mut App) {
@@ -536,6 +648,16 @@ pub fn populate(app: &mut App) {
     app.library.artists.items = (0..8).map(artist).collect();
     app.library.artists.loaded_once = true;
     app.library.artists.complete = true;
+    // What was played lately, kinds mixed, as a real account's history
+    // gives them: the library's Recently played order mixes them too.
+    app.recent_contexts = vec![
+        "spotify:playlist:pl1".to_string(),
+        album(2).uri,
+        artist(0).uri,
+        "spotify:playlist:pl3".to_string(),
+        album(5).uri,
+        artist(3).uri,
+    ];
     app.library.shows.absorb(
         0,
         page(
@@ -703,7 +825,40 @@ pub fn populate(app: &mut App) {
         shows: Some(page((0..4).map(show).collect())),
         episodes: Some(page((0..4).map(|index| episode(index, 1)).collect())),
     });
+    // What a new search looks through: everything the demo knows.
+    app.offline_catalogue = Some(SearchResults {
+        tracks: Some(page(tracks.clone())),
+        artists: Some(page((0..ARTISTS.len()).map(artist).collect())),
+        albums: Some(page((0..ALBUMS.len()).map(album).collect())),
+        playlists: Some(page(playlists.clone())),
+        shows: Some(page((0..4).map(show).collect())),
+        episodes: Some(page((0..4).map(|index| episode(index, 1)).collect())),
+    });
     app.settings.search_history = vec!["Khruangbin".into(), "ambient".into(), "Rework".into()];
+    app.search.categories = Loadable::Loaded(
+        [
+            "Music",
+            "Podcasts",
+            "Live Events",
+            "Made For You",
+            "New Releases",
+            "Pop",
+            "Hip-Hop",
+            "Chill",
+            "Focus",
+            "Workout",
+            "Mood",
+            "Indie",
+        ]
+        .iter()
+        .enumerate()
+        .map(|(index, name)| crate::api::models::Category {
+            id: name.to_lowercase().replace(' ', "-"),
+            name: (*name).into(),
+            icons: image(40 + index as u32),
+        })
+        .collect(),
+    );
 
     // Playback: a remote speaker is playing the second playlist.
     app.queue = Loadable::Loaded(Queue {
@@ -854,7 +1009,7 @@ fn sonos_devices(app: &mut App, active: bool) {
 /// Words to go with the sample track, timed so that the one being sung
 /// sits mid-panel at the demo's playback position.
 #[cfg(any(test, feature = "demo"))]
-fn sample_lyrics() -> crate::lyrics::Lyrics {
+pub(crate) fn sample_lyrics() -> crate::lyrics::Lyrics {
     let lines = [
         (40_000, "Streetlights blinking down the river road"),
         (46_500, "Every window holding someone's evening"),
@@ -2955,6 +3110,8 @@ mod tests {
                 .map(|item| item.uri().to_string())
                 .collect();
             let saved_uris = app.queue_playlist_uris();
+            // The request as sent to Spotify, not the demo's own answer.
+            app.offline_catalogue = None;
             accessible_frame(&ctx, &mut app, vec![]);
             let tree = accessible_frame(&ctx, &mut app, vec![]);
             let save = accessible_node(&tree, &gettext(locale, "Save as a playlist"), Role::Button);
@@ -3722,14 +3879,16 @@ mod tests {
         let (ctx, mut app) = accessible_app("library-grid-drop-highlight");
         app.settings.sidebar_grid = true;
         let tree = accessible_frame(&ctx, &mut app, vec![]);
+        // The library's card, at the left: Home names its own tile too.
         let liked = tree
             .nodes
             .iter()
-            .find_map(|(_, node)| {
+            .filter_map(|(_, node)| {
                 (node.role() == Role::Button && node.label() == Some("Liked Songs"))
                     .then(|| node.bounds())
                     .flatten()
             })
+            .min_by(|a, b| a.x0.total_cmp(&b.x0))
             .expect("Liked Songs card");
         let pos = egui::pos2(liked.x0 as f32 + 24.0, liked.y0 as f32 + 24.0);
         egui::DragAndDrop::set_payload(
@@ -4835,6 +4994,7 @@ mod tests {
                             TrackRow {
                                 index,
                                 number: Some(index + 1),
+                                ranked: false,
                                 item: &item,
                                 context: &context,
                                 show_cover: false,
@@ -4943,6 +5103,7 @@ mod tests {
                                 TrackRow {
                                     index,
                                     number: Some(index + 1),
+                                    ranked: false,
                                     item: &item,
                                     context: &context,
                                     show_cover: false,
@@ -5066,6 +5227,7 @@ mod tests {
                             TrackRow {
                                 index: 0,
                                 number: Some(1),
+                                ranked: false,
                                 item: &item,
                                 context,
                                 show_cover: false,
@@ -6567,6 +6729,7 @@ mod tests {
                     TrackRow {
                         index: count,
                         number: Some(count),
+                        ranked: false,
                         item: &item,
                         context: &context,
                         show_cover: false,
@@ -11949,6 +12112,8 @@ mod tests {
         );
         app.attach(&ctx);
         populate(&mut app);
+        // Nothing played yet, so the rows keep the playlists' own order.
+        app.recent_contexts.clear();
         assert!(app.settings.pinned_contexts.is_empty());
         assert!(app.settings.sidebar_order.is_empty());
         for _ in 0..3 {
@@ -13630,6 +13795,40 @@ mod tests {
         app.backend.shutdown();
     }
 
+    /// Every discography filter opens with releases in the phone's demo,
+    /// which has no server to ask for one.
+    #[cfg(feature = "demo")]
+    #[test]
+    fn every_discography_filter_has_its_list() {
+        let (_ctx, mut app) = accessible_app("discography-filters-filled");
+        // art0 comes from `populate` with its All list alone; art1 is new.
+        let all_before = app.artist_pages["art0"].albums[DiscographyFilter::All.groups()]
+            .items
+            .len();
+        fill_pages(&mut app);
+        for id in ["art0", "art1"] {
+            let page = &app.artist_pages[id];
+            for filter in DiscographyFilter::ALL {
+                assert!(
+                    page.albums.contains_key(filter.groups()),
+                    "{id} {filter:?} would stay loading"
+                );
+            }
+            assert!(
+                !page.albums[DiscographyFilter::Singles.groups()]
+                    .items
+                    .is_empty()
+            );
+        }
+        assert_eq!(
+            app.artist_pages["art0"].albums[DiscographyFilter::All.groups()]
+                .items
+                .len(),
+            all_before,
+            "the list populate made was replaced"
+        );
+    }
+
     /// Discography placeholders fill the old grid, including any space
     /// reserved for pagination, without relying on an outer minimum height.
     #[test]
@@ -13762,6 +13961,12 @@ mod tests {
             .unwrap()
             .albums
             .insert(DiscographyFilter::All.groups().to_string(), list);
+        // Singles still to load, as from a server.
+        app.artist_pages
+            .get_mut("art0")
+            .unwrap()
+            .albums
+            .remove(DiscographyFilter::Singles.groups());
         let page = Page::Artist("art0".into());
         app.open(page.clone());
         let scrolled_id = egui::Id::new(("page-scrolled", page.encode()));

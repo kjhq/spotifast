@@ -382,7 +382,19 @@ fn contents(app: &mut App, ui: &mut egui::Ui, compact: bool) {
     };
     // Where the songs come from, above the song itself. A radio has no
     // page, so its name is plain text.
-    if let Some(from) = app.playing_from().filter(|_| current.is_some()) {
+    // The phone names the source in the heading over its songs instead,
+    // as Spotify's app does.
+    let phone = super::phone::enabled();
+    // Unless the phone has no "Next from" heading to name it: only queued
+    // songs are left, so the source is named here as on a desktop.
+    let next_from_heading = phone && {
+        let queue_len = app.queue.get().map_or(0, |queue| queue.queue.len());
+        queue_len > app.queued_rows_len().min(queue_len)
+    };
+    if let Some(from) = app
+        .playing_from()
+        .filter(|_| current.is_some() && !next_from_heading)
+    {
         ui.horizontal(|ui| {
             theme::text(
                 ui,
@@ -418,6 +430,7 @@ fn contents(app: &mut App, ui: &mut egui::Ui, compact: bool) {
             TrackRow {
                 index: 0,
                 number: Some(1),
+                ranked: false,
                 item: current,
                 context: &context,
                 show_cover: true,
@@ -455,7 +468,9 @@ fn contents(app: &mut App, ui: &mut egui::Ui, compact: bool) {
         );
         return;
     }
-    let row_height = if compact {
+    let row_height = if super::phone::enabled() {
+        super::widgets::PHONE_ROW_HEIGHT
+    } else if compact {
         theme::COMPACT_ROW_HEIGHT
     } else {
         theme::ROW_HEIGHT
@@ -469,16 +484,17 @@ fn contents(app: &mut App, ui: &mut egui::Ui, compact: bool) {
         // The trash sits with the songs it removes: only this section is
         // the user's to clear, the context below plays itself.
         ui.horizontal(|ui| {
-            theme::text(
-                ui,
+            let heading = if super::phone::enabled() {
+                // Translators: Songs added manually, before the current playlist or album continues; Spotify's phone app's words.
+                gettext(app.locale, "Next in queue")
+            } else {
                 gettext(
                     app.locale,
                     // Translators: Songs added manually, before the current playlist or album continues.
                     "Playing next",
-                ),
-                theme::semibold(14.0),
-                palette.text,
-            );
+                )
+            };
+            theme::text(ui, heading, theme::semibold(14.0), palette.text);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 clear_button(app, ui);
             });
@@ -576,16 +592,31 @@ fn contents(app: &mut App, ui: &mut egui::Ui, compact: bool) {
     // row on it belongs to Next up, which plays from the context and is never
     // rewritten. The player bar's Queue button still takes the drop.
     if queue_len > queued_len {
-        theme::text(
-            ui,
-            gettext(
+        let heading = match app.playing_from().filter(|_| super::phone::enabled()) {
+            // Translators: Upcoming songs from {name}, the playlist or album playing.
+            Some(from) => gettext(app.locale, "Next from: {name}").replace("{name}", &from.name),
+            None => gettext(
                 app.locale,
                 // Translators: Upcoming songs from the current playlist or album, after manually queued songs.
                 "Next up",
-            ),
-            theme::semibold(14.0),
-            palette.text,
-        );
+            )
+            .into_owned(),
+        };
+        // The phone's heading opens where the songs come from.
+        let page = app
+            .playing_from()
+            .filter(|_| super::phone::enabled())
+            .and_then(|from| from.page);
+        match page {
+            Some(page) => {
+                if theme::link(ui, heading, theme::semibold(14.0), palette.text).clicked() {
+                    app.actions.push(Action::Open(page));
+                }
+            }
+            None => {
+                theme::text(ui, heading, theme::semibold(14.0), palette.text);
+            }
+        }
         ui.add_space(4.0);
         widgets::virtual_rows(ui, queue_len - queued_len, row_height, |ui, index| {
             queue_row(app, ui, queued_len + index, compact, 0.0);
@@ -666,7 +697,11 @@ fn recents_contents(app: &mut App, ui: &mut egui::Ui) {
         ui.add_space(6.0);
     }
 
-    let row_height = theme::COMPACT_ROW_HEIGHT;
+    let row_height = if super::phone::enabled() {
+        super::widgets::PHONE_ROW_HEIGHT
+    } else {
+        theme::COMPACT_ROW_HEIGHT
+    };
     // Build PlayableItems on the fly; virtual_rows needs stable index.
     widgets::virtual_rows(ui, items.len(), row_height, |ui, index| {
         let entry = &items[index];
@@ -679,6 +714,7 @@ fn recents_contents(app: &mut App, ui: &mut egui::Ui) {
             TrackRow {
                 index,
                 number: None,
+                ranked: false,
                 item: &item,
                 context: &context,
                 show_cover: true,
@@ -744,6 +780,7 @@ fn queue_row(app: &mut App, ui: &mut egui::Ui, index: usize, compact: bool, shif
         TrackRow {
             index,
             number: Some(index + 1),
+            ranked: false,
             item: &item,
             context: &RowContext::Queue,
             show_cover: true,

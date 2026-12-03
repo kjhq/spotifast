@@ -62,6 +62,25 @@ impl Palette {
         }
     }
 
+    /// The phone's dark colours: Spotify's Android app's neutral greys, so
+    /// the phone layout reads as that app does.
+    pub fn phone_dark() -> Self {
+        Self {
+            window: Color32::from_rgb(0x12, 0x12, 0x12),
+            panel: Color32::from_rgb(0x12, 0x12, 0x12),
+            surface: Color32::from_rgb(0x2a, 0x2a, 0x2a),
+            surface_hover: Color32::from_rgb(0x33, 0x33, 0x33),
+            surface_active: Color32::from_rgb(0x3e, 0x3e, 0x3e),
+            outline: Color32::from_rgb(0x33, 0x33, 0x33),
+            text: Color32::WHITE,
+            secondary: Color32::from_rgb(0xb3, 0xb3, 0xb3),
+            dim: Color32::from_rgb(0x72, 0x72, 0x72),
+            on_accent: Color32::BLACK,
+            overlay: Color32::from_rgb(0x28, 0x28, 0x28),
+            ..Self::dark()
+        }
+    }
+
     pub fn light() -> Self {
         Self {
             dark: false,
@@ -270,20 +289,45 @@ pub fn titlebar_inset(ctx: &egui::Context) -> f32 {
     }
 }
 
+thread_local! {
+    /// How much larger than drawn text is set, as Android's font size
+    /// setting asks. Per thread, as the UI is drawn on one.
+    static TEXT_SCALE: std::cell::Cell<f32> = const { std::cell::Cell::new(1.0) };
+}
+
+/// The smallest and largest text scale followed: past them, rows sized
+/// for a finger would cut their words.
+pub const TEXT_SCALE_RANGE: std::ops::RangeInclusive<f32> = 0.85..=1.3;
+
+/// Sets the text scale for text drawn on this thread from now on, kept to
+/// [`TEXT_SCALE_RANGE`]; returns whether it changed.
+pub fn set_text_scale(scale: f32) -> bool {
+    let scale = if scale.is_finite() {
+        scale.clamp(*TEXT_SCALE_RANGE.start(), *TEXT_SCALE_RANGE.end())
+    } else {
+        1.0
+    };
+    TEXT_SCALE.with(|cell| cell.replace(scale) != scale)
+}
+
+pub fn text_scale() -> f32 {
+    TEXT_SCALE.with(std::cell::Cell::get)
+}
+
 pub fn regular(size: f32) -> egui::FontId {
-    fastframe_fonts::Weight::Regular.font_id(size)
+    fastframe_fonts::Weight::Regular.font_id(size * text_scale())
 }
 
 pub fn medium(size: f32) -> egui::FontId {
-    fastframe_fonts::Weight::Medium.font_id(size)
+    fastframe_fonts::Weight::Medium.font_id(size * text_scale())
 }
 
 pub fn semibold(size: f32) -> egui::FontId {
-    fastframe_fonts::Weight::SemiBold.font_id(size)
+    fastframe_fonts::Weight::SemiBold.font_id(size * text_scale())
 }
 
 pub fn bold(size: f32) -> egui::FontId {
-    fastframe_fonts::Weight::Bold.font_id(size)
+    fastframe_fonts::Weight::Bold.font_id(size * text_scale())
 }
 
 /// How the desktop renders text, read once per process.
@@ -393,12 +437,13 @@ fn apply_to_style(style: &mut egui::Style, palette: &Palette) {
 
     use egui::FontFamily::{Monospace, Proportional};
     use egui::{FontId, TextStyle};
+    let scale = text_scale();
     style.text_styles = [
-        (TextStyle::Small, FontId::new(11.5, Proportional)),
-        (TextStyle::Body, FontId::new(14.0, Proportional)),
-        (TextStyle::Button, FontId::new(14.0, Proportional)),
-        (TextStyle::Heading, FontId::new(22.0, Proportional)),
-        (TextStyle::Monospace, FontId::new(13.0, Monospace)),
+        (TextStyle::Small, FontId::new(11.5 * scale, Proportional)),
+        (TextStyle::Body, FontId::new(14.0 * scale, Proportional)),
+        (TextStyle::Button, FontId::new(14.0 * scale, Proportional)),
+        (TextStyle::Heading, FontId::new(22.0 * scale, Proportional)),
+        (TextStyle::Monospace, FontId::new(13.0 * scale, Monospace)),
     ]
     .into();
     style.spacing.item_spacing = Vec2::new(8.0, 6.0);
@@ -446,6 +491,7 @@ fastframe_icons::icons! {
     pub enum Icon {
         prefix: "spotifast-icon-",
         directory: "../assets/icons/",
+        ArrowDownUp => "arrow-down-up",
         ArrowLeft => lucide "arrow-left",
         ArrowRight => "arrow-right",
         AudioLines => "audio-lines",
@@ -469,6 +515,7 @@ fastframe_icons::icons! {
         Copy => lucide "copy",
         Disc => "disc-3",
         Ellipsis => lucide "ellipsis",
+        EllipsisVertical => "ellipsis-vertical",
         Expand => "expand",
         Eye => "eye",
         EyeOff => "eye-off",
@@ -512,6 +559,7 @@ fastframe_icons::icons! {
         Repeat1 => "repeat-1",
         Search => lucide "search",
         Settings => lucide "settings",
+        Share => "share-2",
         Shrink => "shrink",
         Shuffle => "shuffle",
         SkipBack => "skip-back",
@@ -604,6 +652,7 @@ pub fn icon_button(
         paint_icon(ui, icon, rect, size * scale, tint);
     }
     focus_ring(ui, &response);
+    let response = finger_band(ui, response);
     if tooltip.is_empty() {
         response
     } else {
@@ -759,7 +808,7 @@ pub fn pill_button(ui: &mut egui::Ui, palette: &Palette, label: &str, primary: b
         ui.painter().galley(pos, galley, color);
     }
     focus_ring(ui, &response);
-    response
+    finger_band(ui, response)
 }
 
 /// A muted button with an icon and label, for row and header actions.
@@ -860,8 +909,9 @@ fn soft_button_inner(
     focus_ring(ui, &response);
     if let Some(dismiss) = dismiss {
         focus_ring(ui, &dismiss);
+        return (response, dismissed);
     }
-    (response, dismissed)
+    (finger_band(ui, response), dismissed)
 }
 
 /// Asks for the next frame `interval` from now.
@@ -978,6 +1028,44 @@ pub fn text(
 }
 
 /// Single-line text that acts like a link: underlines on hover, clickable.
+/// The least height a finger can hit on a phone, in points.
+pub const PHONE_TAP: f32 = 32.0;
+
+/// The least a button on the phone takes taps over, each way: smaller ones
+/// take them in a band this size around what they draw.
+pub const PHONE_MIN_TARGET: f32 = 40.0;
+
+/// On the phone, widens a small button's response to a finger's band
+/// around it, without moving anything around it.
+pub fn finger_band(ui: &mut egui::Ui, response: Response) -> Response {
+    let rect = response.rect;
+    if !crate::ui::phone::enabled()
+        || (rect.width() >= PHONE_MIN_TARGET && rect.height() >= PHONE_MIN_TARGET)
+    {
+        return response;
+    }
+    let band = egui::Rect::from_center_size(
+        rect.center(),
+        Vec2::new(
+            rect.width().max(PHONE_MIN_TARGET),
+            rect.height().max(PHONE_MIN_TARGET),
+        ),
+    );
+    // Clicks only: the button itself keeps the keyboard focus, its ring
+    // and its name, so the band adds no second stop or a nameless twin.
+    let tap = ui.interact(band, response.id.with("finger"), Sense::CLICK);
+    // A screen reader's finger finds the button over the whole band.
+    ui.ctx().accesskit_node_builder(response.id, |node| {
+        node.set_bounds(egui::accesskit::Rect {
+            x0: band.min.x.into(),
+            y0: band.min.y.into(),
+            x1: band.max.x.into(),
+            y1: band.max.y.into(),
+        });
+    });
+    response.union(tap)
+}
+
 pub fn link(
     ui: &mut egui::Ui,
     text: impl Into<String>,
@@ -985,6 +1073,14 @@ pub fn link(
     color: Color32,
 ) -> Response {
     let text = text.into();
+    // On a phone a link is a line of text tall, too thin for a finger: the
+    // text takes no taps itself, and a band a finger's height around it does.
+    let phone = crate::ui::phone::enabled();
+    let sense = if phone {
+        Sense::hover()
+    } else {
+        Sense::click()
+    };
     let response = if crate::bidi::is_rtl(&text) {
         let galley = crate::bidi::layout(
             ui.painter(),
@@ -995,18 +1091,23 @@ pub fn link(
             1,
             Some(crate::bidi::ELLIPSIS),
         );
-        ui.add(
-            egui::Label::new(galley)
-                .selectable(false)
-                .sense(Sense::click()),
-        )
+        ui.add(egui::Label::new(galley).selectable(false).sense(sense))
     } else {
         ui.add(
             egui::Label::new(egui::RichText::new(text.clone()).font(font).color(color))
                 .truncate()
                 .selectable(false)
-                .sense(Sense::click()),
+                .sense(sense),
         )
+    };
+    let response = if phone {
+        let pad = ((PHONE_TAP - response.rect.height()) / 2.0).max(0.0);
+        let band = response.rect.expand2(Vec2::new(4.0, pad));
+        let tap = ui.interact(band, response.id.with("tap"), Sense::click());
+        tap.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Link, true, &text));
+        response.union(tap)
+    } else {
+        response
     };
     response
         .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Link, ui.is_enabled(), &text));
@@ -1020,7 +1121,13 @@ pub fn link(
 }
 
 pub fn section_title(ui: &mut egui::Ui, palette: &Palette, label: &str) -> Response {
-    text(ui, label, bold(17.0), palette.text)
+    // Spotify's phone app heads its shelves larger.
+    let size = if crate::ui::phone::enabled() {
+        20.0
+    } else {
+        17.0
+    };
+    text(ui, label, bold(size), palette.text)
 }
 
 pub fn subtle(ui: &mut egui::Ui, palette: &Palette, label: &str) -> Response {

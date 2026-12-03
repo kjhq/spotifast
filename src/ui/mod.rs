@@ -13,6 +13,7 @@ pub mod library;
 pub mod login;
 mod lyrics;
 pub mod new_releases;
+pub(crate) mod phone;
 pub mod player_bar;
 mod prerelease;
 pub mod queue;
@@ -24,6 +25,8 @@ pub mod sidebar;
 pub mod skin_cards;
 mod soloist;
 pub mod topbar;
+pub(crate) mod touch;
+pub use touch::hold_switching_press;
 mod update;
 pub mod widgets;
 pub mod winamp;
@@ -39,6 +42,11 @@ use crate::theme::{self, Icon};
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let ctx = ui.ctx().clone();
     let ctx = &ctx;
+    // A desktop's touch screen follows the finger too, so its shelves and
+    // chip rows know a sideways swipe; the phone does this in its own show.
+    if !phone::enabled() && ctx.input(|input| input.has_touch_screen()) {
+        touch::follow(ctx);
+    }
     keys::handle(app, ctx);
     for path in winamp::dropped_skins(ctx) {
         app.actions.push(Action::InstallSkin(path));
@@ -66,6 +74,14 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         toasts(app, ctx, 20.0);
         caption_buttons(ui, &app.palette, app.locale);
         fastframe_titlebar::resize(ui);
+        return;
+    }
+    if phone::enabled() {
+        phone::show(app, ui);
+        devices::popup(app, ctx);
+        dialogs::show(app, ctx);
+        widgets::drag_ghost(ctx, &app.palette, app.locale);
+        toasts(app, ctx, phone::bottom_height(app, ctx) + 8.0);
         return;
     }
     #[cfg(feature = "milkdrop")]
@@ -302,7 +318,18 @@ fn page_tint(app: &mut App) -> Option<Color32> {
 }
 
 fn central(app: &mut App, ui: &mut egui::Ui) {
+    page_panel(app, ui, false);
+}
+
+/// The open page under its top bar: the desktop's, or on the phone a slim
+/// one that leaves search to the Search tab.
+pub(crate) fn page_panel(app: &mut App, ui: &mut egui::Ui, phone: bool) {
     let palette = app.palette;
+    let padding = if phone {
+        phone::PAGE_PADDING
+    } else {
+        widgets::PAGE_PADDING
+    };
     let tint = page_tint(app);
     egui::CentralPanel::default()
         .frame(Frame::new().fill(palette.window))
@@ -325,15 +352,48 @@ fn central(app: &mut App, ui: &mut egui::Ui) {
                 if app.album_pages.get(id).is_some_and(|page| page.prerelease.is_some()));
             // Countdown pages own their hero gradient. The generic artwork wash
             // otherwise leaves an unrelated color band behind the search bar.
-            if !countdown && let Some((top, bottom)) = header_wash(&palette, overview, tint) {
-                widgets::paint_vertical_gradient(ui, header_rect(rect, scrolled), top, bottom);
+            // Spotify's phone app keeps its tab pages plain.
+            let plain = phone && (overview || page == Page::Library);
+            if !countdown
+                && !plain
+                && let Some((top, bottom)) = header_wash(&palette, overview, tint)
+            {
+                let header = header_rect(rect, scrolled);
+                widgets::paint_vertical_gradient(ui, header, top, bottom);
+                // The status bar above continues the wash, as Spotify's
+                // does over an album's colour.
+                if phone {
+                    let along = ((rect.top() - header.top()) / header.height()).clamp(0.0, 1.0);
+                    phone::set_top_colour(
+                        ui.ctx(),
+                        palette.window.blend(top.lerp_to_gamma(bottom, along)),
+                    );
+                }
             }
             ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
             // egui fades a scrolled page's edge into the panel's plain
             // colour, which shows as a pale band over a cover's tint; the
             // page casts a shadow under the header instead.
             ui.spacing_mut().scroll.fade.strength = 0.0;
-            topbar::show(app, ui);
+            // An artist's photo runs up behind the back button, as in
+            // Spotify's phone app; the bar is drawn over the page below.
+            let floating_bar = phone && matches!(page, Page::Artist(_));
+            let bar_title = match &page {
+                Page::Artist(id) if floating_bar => app
+                    .artist_pages
+                    .get(id)
+                    .and_then(|page| page.artist.get())
+                    .map(|artist| artist.name.clone()),
+                _ => None,
+            };
+            if phone {
+                if !floating_bar {
+                    collection_bar(app, ui, rect, &page, scrolled, tint);
+                    phone::top_bar(app, ui);
+                }
+            } else {
+                topbar::show(app, ui);
+            }
             // One banner at a time: a song that will not play matters more
             // than a slow app, which waits its turn.
             if app.dialog.is_none() && page != Page::Settings {
@@ -345,18 +405,33 @@ fn central(app: &mut App, ui: &mut egui::Ui) {
                     slow_banner(app, ui);
                 }
             }
+            // The library list scrolls on its own, under its filters.
+            if page == Page::Library {
+                Frame::new()
+                    .inner_margin(Margin {
+                        left: padding as i8 - 4,
+                        right: padding as i8 - 4,
+                        top: 0,
+                        bottom: 0,
+                    })
+                    .show(ui, |ui| sidebar::library_page(app, ui));
+                return;
+            }
             let page_key = page.encode();
             let mut area = egui::ScrollArea::vertical()
                 .id_salt(("page", &page_key))
                 .auto_shrink([false, false]);
+            if phone {
+                area = area.scroll_source(touch::vertical_source(ui.ctx()));
+            }
             if let Some((_, offset)) = app.restore_scroll.take().filter(|(at, _)| *at == page_key) {
                 area = area.vertical_scroll_offset(offset);
             }
             let scroll = crate::autoscroll::show(ui, area, egui::Vec2b::new(false, true), |ui| {
                 Frame::new()
                     .inner_margin(Margin {
-                        left: widgets::PAGE_PADDING as i8,
-                        right: widgets::PAGE_PADDING as i8,
+                        left: padding as i8,
+                        right: padding as i8,
                         top: 4,
                         bottom: 48,
                     })
@@ -378,18 +453,105 @@ fn central(app: &mut App, ui: &mut egui::Ui) {
                             Page::Radio(seed) => radio::radio(app, ui, &seed),
                             Page::Queue => queue::page(app, ui),
                             Page::Settings => settings::show(app, ui),
+                            Page::Library => sidebar::library_page(app, ui),
+                        }
+                        // The phone's tabs and mini player float over the
+                        // page's foot; its end scrolls clear of them.
+                        if phone {
+                            ui.add_space(phone::bottom_height(app, ui.ctx()));
                         }
                     });
                 if app.dialog.is_none() && !app.show_devices {
                     keys::scroll_page(ui);
                 }
             });
+            // A page wider than its screen hides its right edge, and egui
+            // widens every section laid out after the one that overflowed.
+            // Tests read the width; the log tells the emulator's crawler.
+            let overflow = scroll.content_size.x - scroll.inner_rect.width();
+            let overflow_id = Id::new(PAGE_OVERFLOW_ID);
+            let reported = ui
+                .ctx()
+                .data(|data| data.get_temp::<(String, bool)>(overflow_id))
+                .filter(|(key, _)| *key == page_key)
+                .is_some_and(|(_, over)| over);
+            if overflow > 1.0 && !reported {
+                log::warn!("page {page_key} is {overflow:.0} points wider than the screen");
+            }
+            ui.ctx().data_mut(|data| {
+                data.insert_temp(overflow_id, (page_key.clone(), overflow > 1.0));
+            });
             app.page_scroll = Some((page_key, scroll.state.offset.y));
             ui.ctx()
                 .data_mut(|data| data.insert_temp(scrolled_id, scroll.state.offset.y));
-            header_shadow(ui, scroll.inner_rect, scroll.state.offset.y, palette.dark);
+            if floating_bar {
+                phone::floating_top_bar(
+                    app,
+                    ui,
+                    scroll.inner_rect,
+                    scroll.state.offset.y,
+                    bar_title.as_deref(),
+                    tint,
+                );
+            } else {
+                header_shadow(ui, scroll.inner_rect, scroll.state.offset.y, palette.dark);
+            }
         });
 }
+
+/// The bar of a page with a cover (playlist, album, Liked Songs, radio,
+/// podcast) on the phone fills with its
+/// colour and shows its name once the name under the cover has scrolled
+/// away, as Spotify's does. Drawn before the back button, from the
+/// previous frame's scroll.
+fn collection_bar(
+    app: &App,
+    ui: &egui::Ui,
+    panel: Rect,
+    page: &Page,
+    scrolled: f32,
+    tint: Option<Color32>,
+) {
+    // The name the page's cover hero drew last frame, for this page only.
+    let Some(title) = ui
+        .ctx()
+        .data(|data| data.get_temp::<(Page, String)>(HERO_TITLE_ID.into()))
+        .filter(|(shown, _)| shown == page)
+        .map(|(_, title)| title)
+    else {
+        return;
+    };
+    let title = Some(title);
+    // The cover is as the phone's hero sizes it; its name sits under it.
+    let width = panel.width() - 2.0 * phone::PAGE_PADDING;
+    let cover = (width * 0.62).min(280.0);
+    let solid = ((scrolled - cover - 26.0) / 30.0).clamp(0.0, 1.0);
+    let bar = Rect::from_min_size(panel.min, vec2(panel.width(), phone::TOP_BAR_HEIGHT));
+    let fill = phone::solid_bar(ui, &app.palette, bar, solid, title.as_deref(), tint);
+    if solid > 0.0 {
+        let under = phone::top_colour(ui.ctx()).unwrap_or(app.palette.window);
+        phone::set_top_colour(ui.ctx(), under.lerp_to_gamma(fill, solid));
+    }
+}
+
+/// Set while the phone's Search shows recent searches for the focused box,
+/// until Back or a search.
+pub(crate) const SEARCH_RECENTS_ID: &str = "phone-search-recents";
+
+/// Set when a text field's menu asks to paste on Android, where the phone's
+/// clipboard is read over JNI rather than egui's own.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub(crate) const PASTE_REQUEST_ID: &str = "android-paste-request";
+/// Whether Android's on-screen keyboard is up, as the activity last said.
+/// Absent off Android, where a focused field stands for it.
+pub(crate) const KEYBOARD_SHOWN_ID: &str = "android-keyboard-shown";
+
+/// The page whose cover hero was drawn last and its name, for the phone's
+/// bar.
+pub(crate) const HERO_TITLE_ID: &str = "phone-hero-title";
+
+/// Where the page last drawn and whether it was wider than its screen.
+pub(crate) const PAGE_OVERFLOW_ID: &str = "page-overflow";
 
 /// Where the "Why?" link of the slow-app banner leads.
 const SLOW_BANNER_GUIDE: &str = "https://spotifast.rocks/troubleshooting/#rate-limits";
@@ -705,8 +867,22 @@ fn toasts(app: &mut App, ctx: &egui::Context, bottom_offset: f32) {
         return;
     }
     let palette = app.palette;
+    // Spotify's phone toasts run the screen's width above the mini player;
+    // a computer's sit in the corner.
+    let phone = phone::enabled();
+    let (anchor, offset, wrap) = if phone {
+        let width = ctx.content_rect().width() - 16.0;
+        (
+            Align2::CENTER_BOTTOM,
+            vec2(0.0, -bottom_offset),
+            // The frame's margins and the icon take the rest.
+            (width - 28.0 - 16.0 - 8.0).max(100.0),
+        )
+    } else {
+        (Align2::RIGHT_BOTTOM, vec2(-20.0, -bottom_offset), 280.0)
+    };
     egui::Area::new(egui::Id::new("toasts"))
-        .anchor(Align2::RIGHT_BOTTOM, vec2(-20.0, -bottom_offset))
+        .anchor(anchor, offset)
         .order(egui::Order::Tooltip)
         .interactable(false)
         .show(ctx, |ui| {
@@ -733,6 +909,9 @@ fn toasts(app: &mut App, ctx: &egui::Context, bottom_offset: f32) {
                         color: palette.shadow,
                     })
                     .show(ui, |ui| {
+                        if phone {
+                            ui.set_width(wrap + 16.0 + 8.0);
+                        }
                         ui.horizontal(|ui| {
                             let (icon, color) = match toast.kind {
                                 ToastKind::Info => (Icon::CircleCheck, palette.accent),
@@ -747,7 +926,7 @@ fn toasts(app: &mut App, ctx: &egui::Context, bottom_offset: f32) {
                                 toast.message.clone(),
                                 theme::medium(13.5),
                                 palette.text,
-                                280.0,
+                                wrap,
                             );
                             ui.add(egui::Label::new(galley));
                         });

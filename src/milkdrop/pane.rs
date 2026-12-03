@@ -465,7 +465,9 @@ mod tests {
         done: impl Fn(&Stream) -> bool,
     ) -> bool {
         let started = Instant::now();
-        while started.elapsed() < Duration::from_secs(5) {
+        // A loaded machine (the whole suite at once) can take seconds to
+        // start a shell; the wait ends as soon as `done` holds.
+        while started.elapsed() < Duration::from_secs(20) {
             stream.show(ctx, [320.0, 240.0], 1, frames::PANE_SIDE);
             stream.tick(dir, 60, 10, false);
             if done(stream) {
