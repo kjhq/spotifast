@@ -1836,7 +1836,7 @@ fn contents(app: &mut App, ui: &mut egui::Ui, grid_art: Option<Rect>, phone: boo
                         }
                         let text_left = cover_rect.right() + 12.0;
                         let text_right = rect.right()
-                            - if playing || pinned {
+                            - if playing || (pinned && !phone) {
                                 28.0
                             } else {
                                 LIBRARY_ITEM_PADDING
@@ -1858,9 +1858,24 @@ fn contents(app: &mut App, ui: &mut egui::Ui, grid_art: Option<Rect>, phone: boo
                             },
                             name_color,
                         );
+                        // Spotify's phone marks a pin in green before
+                        // the kind, not at the row's end.
+                        let pin_inline = phone && pinned;
+                        if pin_inline {
+                            theme::paint_icon(
+                                ui,
+                                Icon::Pin,
+                                Rect::from_center_size(
+                                    pos2(text_left + 6.0, rect.center().y + 12.0),
+                                    Vec2::splat(12.0),
+                                ),
+                                12.0,
+                                palette.accent,
+                            );
+                        }
                         crate::bidi::paint_line(
                             &painter,
-                            text_left,
+                            text_left + if pin_inline { 18.0 } else { 0.0 },
                             text_right,
                             rect.center().y + if phone { 12.0 } else { 10.0 },
                             &entry.subtitle,
@@ -1880,7 +1895,7 @@ fn contents(app: &mut App, ui: &mut egui::Ui, grid_art: Option<Rect>, phone: boo
                         Icon::Volume2
                             .image(palette.accent, 16.0)
                             .paint_at(ui, icon_rect);
-                    } else if pinned {
+                    } else if pinned && !(phone && !compact && entry.folder.is_none()) {
                         let icon_rect = Rect::from_center_size(
                             pos2(rect.right() - 16.0, rect.center().y),
                             Vec2::splat(13.0),
