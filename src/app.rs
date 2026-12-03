@@ -10741,6 +10741,11 @@ impl App {
             .unwrap_or(false)
         {
             // The recent searches give way to the tiles.
+        } else if matches!(self.page(), Page::Search)
+            && !(self.search.committed.is_empty() && self.search.typed_at.is_none())
+        {
+            // So do results, as Spotify's back arrow beside the field.
+            self.actions.push(Action::LeaveSearch);
         } else if self.can_go_back() {
             self.actions.push(Action::Back);
         } else {
@@ -13969,6 +13974,14 @@ impl App {
                 }
             }
             Action::EndSearchRun => self.search.edit_run += 1,
+            Action::LeaveSearch => {
+                self.search.query.clear();
+                self.search.typed_at = None;
+                self.search.filter = SearchFilter::All;
+                self.search.edit_run += 1;
+                // Also drops what is still on its way for the old query.
+                self.run_search(String::new());
+            }
             Action::ForgetSearch(query) => {
                 self.settings.search_history.retain(|entry| entry != &query);
                 self.settings_dirty = true;

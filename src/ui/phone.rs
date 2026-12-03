@@ -925,9 +925,50 @@ pub(crate) fn chip(
     response
 }
 
-/// Search's top: a heading and the field, the width of the page.
+/// Search's top: a heading and the field, the width of the page. Once a
+/// search is under way the heading gives way to a back arrow beside a dark
+/// field, as Spotify's does.
 fn search_header(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
+    let focused = ui.memory(|memory| memory.has_focus(Id::new("global-search")));
+    let recents = ui.data(|data| {
+        data.get_temp::<bool>(Id::new(super::SEARCH_RECENTS_ID))
+            .unwrap_or(false)
+    });
+    // As Search's page decides between its tiles and results.
+    let searching =
+        focused || recents || !app.search.committed.is_empty() || app.search.typed_at.is_some();
+    if searching {
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            ui.add_space(4.0);
+            let (button, response) = ui.allocate_exact_size(vec2(44.0, 44.0), Sense::click());
+            response.widget_info(|| {
+                egui::WidgetInfo::labeled(
+                    egui::WidgetType::Button,
+                    true,
+                    gettext(app.locale, "Back"),
+                )
+            });
+            theme::paint_icon(
+                ui,
+                Icon::ChevronLeft,
+                button.shrink(10.0),
+                24.0,
+                palette.text,
+            );
+            if response.clicked() {
+                ui.memory_mut(|memory| memory.surrender_focus(Id::new("global-search")));
+                ui.data_mut(|data| data.remove::<bool>(Id::new(super::SEARCH_RECENTS_ID)));
+                app.actions.push(Action::LeaveSearch);
+            }
+            let width = ui.available_width() - PAGE_PADDING;
+            super::topbar::search_box_styled(app, ui, width, true);
+        });
+        ui.add_space(12.0);
+        return;
+    }
     ui.add_space(8.0);
     ui.horizontal(|ui| {
         ui.add_space(PAGE_PADDING - 2.0);
@@ -2527,6 +2568,7 @@ mod tests {
     #[test]
     fn back_while_typing_a_search_stays_on_search() {
         let (mut app, ctx, root) = demo_phone("phone-back-search");
+        app.apply(Action::LeaveSearch, &ctx);
         app.open(Page::Search);
         for action in std::mem::take(&mut app.actions) {
             app.apply(action, &ctx);
@@ -2552,14 +2594,79 @@ mod tests {
             "the box kept the focus"
         );
         assert_eq!(app.page(), &Page::Search);
+        // The recent searches give way to the tiles, then Search is left.
+        assert!(app.back_pressed(&ctx));
+        frame(&mut app, &ctx, Vec::new());
+        assert!(app.actions.is_empty(), "{:?}", app.actions);
         assert!(app.back_pressed(&ctx));
         assert!(
             app.actions
                 .iter()
                 .any(|action| matches!(action, Action::Back)),
-            "the second back stayed: {:?}",
+            "the third back stayed: {:?}",
             app.actions
         );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// Under way, a search swaps Search's heading for a back arrow beside
+    /// the field, as Spotify's does; the arrow and Back both return to the
+    /// tiles, and only the next Back leaves Search.
+    #[cfg(feature = "demo")]
+    #[test]
+    fn a_search_under_way_has_a_back_arrow_to_the_tiles() {
+        let (mut app, ctx, root) = demo_phone("phone-search-arrow");
+        ctx.enable_accesskit();
+        app.open(Page::Search);
+        app.apply(Action::Search("bonobo".into()), &ctx);
+        for action in std::mem::take(&mut app.actions) {
+            app.apply(action, &ctx);
+        }
+        let back_arrow = |app: &mut App| {
+            let output = frame(app, &ctx, Vec::new());
+            let tree = output.platform_output.accesskit_update.expect("a tree");
+            tree.nodes
+                .iter()
+                .find(|(_, node)| node.label() == Some("Back"))
+                .and_then(|(_, node)| node.bounds())
+                .map(|b| egui::pos2(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32))
+        };
+        frame(&mut app, &ctx, Vec::new());
+        let arrow = back_arrow(&mut app).expect("no back arrow while searching");
+        assert!(arrow.y < 80.0, "the arrow is not at the top: {arrow:?}");
+        let shown = text_positions(&frame(&mut app, &ctx, Vec::new()));
+        assert!(
+            !shown.contains_key("Search") || shown["Search"].y > 800.0,
+            "the heading stayed over a search: {shown:?}"
+        );
+        tap(&mut app, &ctx, arrow);
+        for action in std::mem::take(&mut app.actions) {
+            app.apply(action, &ctx);
+        }
+        frame(&mut app, &ctx, Vec::new());
+        assert!(app.search.committed.is_empty() && app.search.query.is_empty());
+        assert_eq!(app.page(), &Page::Search);
+        assert!(
+            back_arrow(&mut app).is_none(),
+            "the arrow stayed on the tiles"
+        );
+        // Back from results does the same.
+        app.apply(Action::Search("bonobo".into()), &ctx);
+        frame(&mut app, &ctx, Vec::new());
+        app.actions.clear();
+        assert!(app.back_pressed(&ctx));
+        assert!(
+            app.actions.iter().any(|a| matches!(a, Action::LeaveSearch))
+                && !app.actions.iter().any(|a| matches!(a, Action::Back)),
+            "back from results did not return to the tiles: {:?}",
+            app.actions
+        );
+        for action in std::mem::take(&mut app.actions) {
+            app.apply(action, &ctx);
+        }
+        frame(&mut app, &ctx, Vec::new());
+        assert!(app.back_pressed(&ctx));
+        assert!(app.actions.iter().any(|a| matches!(a, Action::Back)));
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -2708,7 +2815,7 @@ mod tests {
     /// box in a corner. The sort sheet is titled and marks its choice.
     #[cfg(feature = "demo")]
     #[test]
-    fn the_sort_and_account_menus_open_as_full_sheets() {
+    fn the_sort_sheet_and_the_account_drawer_open_as_spotify_s() {
         let (mut app, ctx, root) = demo_phone("phone-full-sheets");
         app.open(Page::Library);
         for action in std::mem::take(&mut app.actions) {
@@ -2749,7 +2856,29 @@ mod tests {
             !open.contains_key("Keyboard shortcuts"),
             "a phone has no keyboard shortcuts"
         );
-        assert_sheet_spans(&ctx, "account");
+        // A drawer from the left edge, top to foot, with the page beside it.
+        let drawers: Vec<egui::Rect> = ctx.memory(|memory| {
+            memory
+                .areas()
+                .visible_layer_ids()
+                .into_iter()
+                .filter(|layer| layer.order == egui::Order::Foreground)
+                .filter_map(|layer| memory.area_rect(layer.id))
+                .collect()
+        });
+        assert!(
+            drawers.iter().any(|rect| rect.left() <= 0.5
+                && rect.top() <= 0.5
+                && rect.bottom() >= screen(&ctx).bottom() - 0.5
+                && (300.0..380.0).contains(&rect.width())),
+            "the account menu is not a drawer at the left: {drawers:?}"
+        );
+        // A tap on the page beside it closes it, and does not reach the page.
+        let before = app.page().clone();
+        tap(&mut app, &ctx, egui::pos2(390.0, 500.0));
+        let shown = text_positions(&frame(&mut app, &ctx, Vec::new()));
+        assert!(!shown.contains_key("Sign out"), "the drawer stayed open");
+        assert_eq!(app.page(), &before, "the tap went through to the page");
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -3289,6 +3418,7 @@ mod tests {
     #[test]
     fn the_whole_search_box_takes_a_tap() {
         let (mut app, ctx, root) = demo_phone("phone-search-box");
+        app.apply(Action::LeaveSearch, &ctx);
         app.open(Page::Search);
         for action in std::mem::take(&mut app.actions) {
             app.apply(action, &ctx);

@@ -1352,6 +1352,9 @@ pub enum Action {
     },
     OpenInSpotify(String),
     Search(String),
+    /// The phone leaves what it was searching for and shows Search's
+    /// tiles again, as Spotify's back arrow beside the field does.
+    LeaveSearch,
     /// The search field was emptied or its selection typed over, so the
     /// next query starts a new run of typing.
     EndSearchRun,

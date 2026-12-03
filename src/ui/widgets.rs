@@ -4322,7 +4322,8 @@ pub fn search_field_sized(
         palette.surface
     };
     ui.painter().rect_filled(rect, radius, fill);
-    if has_focus {
+    // A phone shows the caret alone, as Spotify's field does.
+    if has_focus && !super::phone::enabled() {
         ui.painter().rect_stroke(
             rect,
             radius,

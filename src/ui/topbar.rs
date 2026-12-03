@@ -1,6 +1,5 @@
 //! Navigation arrows, search, and the account menu above every page.
 
-use super::widgets::PhoneSheet as _;
 use std::sync::Arc;
 
 use egui::{Align, CornerRadius, Galley, Layout, Sense, Vec2, pos2, vec2};
@@ -499,6 +498,12 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
 /// The search field, `width` wide: focusing or typing opens Search, Enter
 /// searches. The desktop's top bar and the phone's Search page share it.
 pub(crate) fn search_box(app: &mut App, ui: &mut egui::Ui, width: f32) {
+    search_box_styled(app, ui, width, false);
+}
+
+/// The search field; `typing` gives the phone's the dark look Spotify's
+/// takes once a search is under way.
+pub(crate) fn search_box_styled(app: &mut App, ui: &mut egui::Ui, width: f32, typing: bool) {
     let palette = app.palette;
     let locale = app.locale;
     let search_width = width;
@@ -527,7 +532,24 @@ pub(crate) fn search_box(app: &mut App, ui: &mut egui::Ui, width: f32) {
         .and_then(|state| state.cursor.char_range())
         .is_some_and(|range| !range.is_empty());
     // The phone's is Spotify's white box with dark text.
-    let response = if super::phone::enabled() {
+    let response = if super::phone::enabled() && typing {
+        let dark = crate::theme::Palette {
+            surface: egui::Color32::from_rgb(0x2a, 0x2a, 0x2a),
+            surface_hover: egui::Color32::from_rgb(0x2a, 0x2a, 0x2a),
+            ..palette
+        };
+        super::widgets::search_field_sized(
+            ui,
+            &dark,
+            app.locale,
+            id,
+            &mut app.search.query,
+            &gettext(locale, "What do you want to listen to?"),
+            search_width,
+            44.0,
+            6.0,
+        )
+    } else if super::phone::enabled() {
         let white = crate::theme::Palette {
             surface: egui::Color32::WHITE,
             surface_hover: egui::Color32::WHITE,
@@ -651,11 +673,14 @@ pub(crate) fn account_button(app: &mut App, ui: &mut egui::Ui) {
     }
     theme::focus_ring(ui, &response);
     let response = response.on_hover_text(&name);
+    if super::phone::enabled() {
+        account_drawer(app, ui, &response, &name, avatar.as_deref());
+        return;
+    }
     egui::Popup::menu(&response)
         .frame(super::widgets::menu_frame(&palette))
         .align(egui::RectAlign::BOTTOM_END)
-        .phone_sheet(&palette)
-        .show_sheet(|ui| {
+        .show(|ui| {
             super::widgets::menu_width(ui, 200.0, 200.0);
             ui.add_space(4.0);
             // The plan sits right under the name, as one block:
@@ -685,15 +710,12 @@ pub(crate) fn account_button(app: &mut App, ui: &mut egui::Ui) {
             ) {
                 app.actions.push(Action::Open(Page::Settings));
             }
-            // A phone has no keyboard to list shortcuts for.
-            if !super::phone::enabled()
-                && super::widgets::menu_item(
-                    ui,
-                    &palette,
-                    Some(Icon::Info),
-                    &gettext(locale, "Keyboard shortcuts"),
-                )
-            {
+            if super::widgets::menu_item(
+                ui,
+                &palette,
+                Some(Icon::Info),
+                &gettext(locale, "Keyboard shortcuts"),
+            ) {
                 app.actions
                     .push(Action::ShowDialog(crate::model::Dialog::Shortcuts));
             }
@@ -707,6 +729,129 @@ pub(crate) fn account_button(app: &mut App, ui: &mut egui::Ui) {
                 app.actions.push(Action::SignOut);
             }
         });
+}
+
+/// The drawer's width on a phone: most of the screen, as Spotify's.
+const DRAWER_WIDTH: f32 = 320.0;
+
+/// The phone's account menu: a drawer that slides in from the left over
+/// the dimmed page, with the account at its top, as Spotify's opens from
+/// the avatar.
+fn account_drawer(
+    app: &mut App,
+    ui: &mut egui::Ui,
+    avatar_button: &egui::Response,
+    name: &str,
+    avatar: Option<&str>,
+) {
+    let palette = app.palette;
+    let locale = app.locale;
+    let ctx = ui.ctx().clone();
+    let screen = super::phone::screen(&ctx);
+    let width = DRAWER_WIDTH.min(screen.width() * 0.85).round();
+    let popup = egui::Popup::menu(avatar_button);
+    let id = popup.get_id();
+    let fill = if palette.dark {
+        egui::Color32::from_rgb(0x1f, 0x1f, 0x1f)
+    } else {
+        palette.overlay
+    };
+    let inner = popup
+        .anchor(egui::PopupAnchor::Position(screen.left_top()))
+        .align(egui::RectAlign::BOTTOM_START)
+        .align_alternatives(&[])
+        .gap(0.0)
+        .width(width)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .frame(
+            egui::Frame::new()
+                .fill(fill)
+                .inner_margin(egui::Margin::symmetric(16, 20)),
+        )
+        .show(|ui| {
+            ui.set_width(width - 32.0);
+            ui.set_min_height(screen.height() - 40.0);
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let (row, _) = ui.allocate_exact_size(vec2(width - 32.0, 56.0), Sense::hover());
+            let picture = egui::Rect::from_min_size(
+                pos2(row.left(), row.center().y - 20.0),
+                Vec2::splat(40.0),
+            );
+            match avatar {
+                Some(url) => super::widgets::paint_cover(
+                    ui,
+                    &palette,
+                    Some(url),
+                    picture,
+                    20.0,
+                    Icon::User,
+                    Some(app.backend.art()),
+                ),
+                None => {
+                    ui.painter()
+                        .circle_filled(picture.center(), 20.0, palette.accent);
+                    ui.painter().text(
+                        picture.center(),
+                        egui::Align2::CENTER_CENTER,
+                        name.chars()
+                            .next()
+                            .unwrap_or('?')
+                            .to_uppercase()
+                            .to_string(),
+                        theme::bold(17.0),
+                        palette.on_accent,
+                    );
+                }
+            }
+            let words = egui::Rect::from_min_max(
+                pos2(picture.right() + 12.0, row.top()),
+                row.right_bottom(),
+            );
+            let mut words_ui = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(words)
+                    .layout(Layout::top_down(Align::Min).with_main_align(Align::Center)),
+            );
+            words_ui.spacing_mut().item_spacing.y = 2.0;
+            theme::text(&mut words_ui, name, theme::bold(17.0), palette.text);
+            if let Some(product) = app.user.as_ref().and_then(|user| user.product.clone()) {
+                theme::text(
+                    &mut words_ui,
+                    capitalize(&product),
+                    theme::regular(13.0),
+                    palette.secondary,
+                );
+            }
+            ui.add_space(12.0);
+            super::widgets::menu_separator(ui, &palette);
+            if super::widgets::menu_item(
+                ui,
+                &palette,
+                Some(Icon::Settings),
+                &gettext(locale, "Settings"),
+            ) {
+                app.actions.push(Action::Open(Page::Settings));
+            }
+            if super::widgets::menu_item(
+                ui,
+                &palette,
+                Some(Icon::LogOut),
+                &gettext(locale, "Sign out"),
+            ) {
+                app.actions.push(Action::SignOut);
+            }
+        });
+    let shown = ctx.animate_bool_with_time(id.with("drawer"), inner.is_some(), 0.18);
+    if let Some(inner) = inner {
+        super::widgets::sheet_scrim(&ctx);
+        // Slides in from the left edge, as Spotify's drawer does.
+        let layer = inner.response.layer_id;
+        ctx.set_transform_layer(
+            layer,
+            egui::emath::TSTransform::from_translation(vec2(-(1.0 - shown) * width, 0.0)),
+        );
+        ctx.move_to_top(layer);
+    }
 }
 
 fn capitalize(text: &str) -> String {
