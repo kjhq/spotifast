@@ -12034,7 +12034,7 @@ impl App {
             && self.sleep_timer.is_none()
             && self.believed_playing()
             && self.target() == paused
-            && self.now_playing().map(|now| now.uri) == song
+            && self.now_playing_live().map(|now| now.uri) == song
         {
             self.toggle_play();
         }
@@ -12050,7 +12050,9 @@ impl App {
             // A device the Web API names without an id cannot be told apart
             // from the next one, so only a known target gets the second look.
             let target = self.target();
-            let song = self.now_playing().map(|now| now.uri);
+            // What plays, not a song asked for and not yet started: that
+            // request may fail and leave this one playing.
+            let song = self.now_playing_live().map(|now| now.uri);
             self.sleep_pause_check = (target != Target::Remote(None))
                 .then(|| (Instant::now() + SLEEP_PAUSE_CHECK, target, song));
         }
@@ -17167,6 +17169,52 @@ mod tests {
     /// Spotify to ask, and goes on at the end of a song. Before, a tapped
     /// song gave way to the old one after six seconds and the player
     /// stopped after a minute, with Play spinning for ever.
+    /// The timer's second look is for the song that played when it paused,
+    /// not one asked for and not yet started: if that request fails, the
+    /// first song still playing is paused again.
+    #[test]
+    fn the_sleep_timers_second_look_follows_the_song_that_plays() {
+        let mut app = test_app("sleep-live-song");
+        crate::demo::populate(&mut app);
+        let playing = app.now_playing_live().expect("the demo plays").uri;
+        let asked = app.library.liked.items[2].track.uri.clone();
+        assert_ne!(asked, playing);
+        app.intent_track = Some(TrackIntent {
+            uri: asked.clone(),
+            position_ms: 0,
+            at: Instant::now(),
+            confirmation: TrackConfirmation::Remote {
+                after_poll: 0,
+                mismatches: 0,
+            },
+        });
+        assert_eq!(app.now_playing().map(|now| now.uri), Some(asked));
+        assert!(app.believed_playing());
+        app.sleep_timer = Some(crate::model::SleepDeadline::At(
+            Instant::now() - Duration::from_secs(1),
+        ));
+        app.check_sleep_timer();
+        assert_eq!(
+            app.sleep_pause_check
+                .as_ref()
+                .and_then(|(_, _, song)| song.clone()),
+            Some(playing),
+            "the check took the song asked for"
+        );
+        // The request and the pause both fail: the first song plays on.
+        app.intent_track = None;
+        app.optimistic_playing = None;
+        assert!(app.believed_playing());
+        if let Some((at, _, _)) = app.sleep_pause_check.as_mut() {
+            *at = Instant::now() - Duration::from_secs(1);
+        }
+        app.check_sleep_timer();
+        assert!(
+            !app.believed_playing(),
+            "the refused pause was not tried again"
+        );
+    }
+
     #[test]
     fn the_demo_speaker_plays_what_was_asked_and_keeps_time() {
         let draw = |ctx: &egui::Context, app: &mut App| {

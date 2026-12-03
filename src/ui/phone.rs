@@ -3685,12 +3685,12 @@ mod tests {
             app.sleep_pause_check
                 .as_ref()
                 .and_then(|(_, _, song)| song.clone()),
-            app.now_playing().map(|now| now.uri),
+            app.now_playing_live().map(|now| now.uri),
             "the check does not know the song it paused"
         );
         app.apply(Action::TogglePlay, &ctx);
         assert!(app.believed_playing());
-        let song = app.now_playing().map(|now| now.uri);
+        let song = app.now_playing_live().map(|now| now.uri);
         // Another song playing by then was started after the pause: the
         // listener's, left alone.
         app.sleep_pause_check = Some((
@@ -3720,7 +3720,7 @@ mod tests {
         app.sleep_pause_check = Some((
             std::time::Instant::now() - std::time::Duration::from_secs(1),
             crate::app::Target::Remote(Some("another-device".into())),
-            app.now_playing().map(|now| now.uri),
+            app.now_playing_live().map(|now| now.uri),
         ));
         app.background_frame(&ctx);
         assert!(app.believed_playing(), "the check paused another device");
