@@ -475,6 +475,11 @@ def main() -> int:
     # The device tool swaps in its own invisible keyboard; put the user's
     # back afterwards, or the next look at a text field shows no keyboard.
     keyboard = crawl.adb("shell", "settings", "get", "secure", "default_input_method").strip()
+    if "agentdevice" in keyboard:
+        # An earlier session left the tool's own keyboard selected: put back
+        # the first real one instead.
+        real = [ime for ime in crawl.adb("shell", "ime", "list", "-s").split() if "agentdevice" not in ime]
+        keyboard = real[0] if real else ""
     try:
         return crawl_all(crawl, args)
     finally:
