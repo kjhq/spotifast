@@ -1125,6 +1125,11 @@ pub enum Dialog {
         duplicate_uris: Vec<String>,
     },
     Shortcuts,
+    /// The phone's full-screen "Add to playlist", as Spotify's: Liked Songs
+    /// and the playlists to tick for one song, changed on Done.
+    AddToPlaylist {
+        item: Box<PlayableItem>,
+    },
     /// The signed-in account is not Premium, so nothing will play.
     PremiumNeeded,
     /// Introduce personal Spotify apps to eligible listeners once.

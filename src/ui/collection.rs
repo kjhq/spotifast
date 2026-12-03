@@ -428,7 +428,25 @@ pub fn actions_row(
             more_button(app, ui, &actions);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 18.0;
-                play_button(app, ui, &actions, is_filtered);
+                // Spotify keeps the play button on screen: once its place
+                // scrolls under the top bar, it stays there, astride the
+                // bar's foot.
+                let place = ui.available_rect_before_wrap();
+                let side = 56.0;
+                let natural = egui::Rect::from_min_size(
+                    egui::pos2(place.right() - side, place.top()),
+                    egui::vec2(side, side),
+                );
+                let bar_foot = ui.clip_rect().top();
+                if natural.center().y < bar_foot && actions.play_uri.is_some() {
+                    ui.allocate_space(egui::vec2(side, side));
+                    egui::Area::new(egui::Id::new("phone-pinned-play"))
+                        .order(egui::Order::Middle)
+                        .fixed_pos(egui::pos2(natural.left(), bar_foot - side / 2.0))
+                        .show(ui.ctx(), |ui| play_button(app, ui, &actions, is_filtered));
+                } else {
+                    play_button(app, ui, &actions, is_filtered);
+                }
                 shuffle_button(app, ui, &actions);
             });
         });

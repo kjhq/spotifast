@@ -577,7 +577,7 @@ fn mini_player(app: &mut App, ui: &mut egui::Ui, now: &NowPlaying, card: Rect) {
         app.actions.push(Action::TogglePlay);
     }
     if !now.is_episode {
-        add_button(app, ui, slot(40.0), 22.0, now, "phone-mini-playlists");
+        add_button(app, ui, slot(40.0), 22.0, now);
     }
     let device = slot(40.0);
     let (device_icon, device_colour) = device_look(app, now);
@@ -1194,7 +1194,7 @@ fn sticky_bar(
         Color32::from_white_alpha(200),
     );
     if !now.is_episode {
-        add_button(app, ui, add, 26.0, now, "phone-player-sticky-playlists");
+        add_button(app, ui, add, 26.0, now);
     }
     let (icon, label) = if now.playing {
         (Icon::PauseFilled, "Pause")
@@ -1446,35 +1446,31 @@ fn song_row(app: &mut App, ui: &mut egui::Ui, now: &NowPlaying) {
         pos2(row.right() - 38.0, row.center().y - 22.0),
         vec2(44.0, 44.0),
     );
-    add_button(app, ui, add, 28.0, now, "phone-player-playlists");
+    add_button(app, ui, add, 28.0, now);
 }
 
 /// Spotify's add button: the first tap saves the song to Liked Songs; once
 /// saved, a tap opens the playlists to keep it in, Liked Songs among them.
-fn add_button(
-    app: &mut App,
-    ui: &mut egui::Ui,
-    rect: Rect,
-    size: f32,
-    now: &NowPlaying,
-    popup: &str,
-) {
+fn add_button(app: &mut App, ui: &mut egui::Ui, rect: Rect, size: f32, now: &NowPlaying) {
     let palette = app.palette;
     let saved = app.is_saved(&now.uri).unwrap_or(false);
-    let popup_id = Id::new(popup);
     let label = if saved {
         gettext(app.locale, "Add to playlist")
     } else {
         gettext(app.locale, "Save to Liked Songs")
     };
     let response = saved_button(ui, rect, saved, size, &palette, &label);
-    // The list stays open while the song is taken out of Liked Songs in it.
-    if saved || egui::Popup::is_id_open(ui.ctx(), popup_id) {
-        if let Some(item) = app.now_playing_item() {
-            super::player_bar::playlist_checklist(app, ui, &response, &item, &now.uri, popup_id);
-        }
-    } else if response.clicked() {
-        app.actions.push(Action::ToggleSaved(now.uri.clone()));
+    if !response.clicked() {
+        return;
+    }
+    // Once saved, Spotify's phone app opens its "Add to playlist" screen.
+    match app.now_playing_item().filter(|_| saved) {
+        Some(item) => app
+            .actions
+            .push(Action::ShowDialog(crate::model::Dialog::AddToPlaylist {
+                item: Box::new(item),
+            })),
+        None => app.actions.push(Action::ToggleSaved(now.uri.clone())),
     }
 }
 
@@ -2958,7 +2954,8 @@ mod tests {
 
     /// A sheet taller than the screen stays on it and scrolls: a song's
     /// menu with its playlist list opened ran off the top, its header and
-    /// first rows out of reach. Opening the list raises no keyboard.
+    /// first rows out of reach. "Add to playlist" now opens a screen of its
+    /// own, as Spotify's does, and raises no keyboard.
     #[cfg(feature = "demo")]
     #[test]
     fn a_long_sheet_stays_on_the_screen_and_scrolls() {
@@ -2977,7 +2974,11 @@ mod tests {
             .unwrap_or_else(|| panic!("no song on the playlist: {shown:?}"));
         // The row's three dots, at its right end.
         tap(&mut app, &ctx, egui::pos2(366.0, song.y + 10.0));
-        for _ in 0..2 {
+        // The screen shrinks to split screen: the song's menu is now taller
+        // than it.
+        let height = 560.0;
+        SCREEN.with(|screen| screen.set(vec2(412.0, height)));
+        for _ in 0..4 {
             frame(&mut app, &ctx, Vec::new());
         }
         let open = text_positions(&frame(&mut app, &ctx, Vec::new()));
@@ -2988,10 +2989,6 @@ mod tests {
                 app.actions
             )
         });
-        tap(&mut app, &ctx, add + vec2(4.0, 6.0));
-        for _ in 0..3 {
-            frame(&mut app, &ctx, Vec::new());
-        }
         let rects: Vec<Rect> = ctx.memory(|memory| {
             memory
                 .areas()
@@ -3006,12 +3003,8 @@ mod tests {
             .max_by(|a, b| a.height().total_cmp(&b.height()))
             .unwrap_or_else(|| panic!("no sheet open"));
         assert!(
-            sheet.top() >= 0.0 && sheet.bottom() <= 881.0,
+            sheet.top() >= 0.0 && sheet.bottom() <= height + 1.0,
             "the sheet runs off the screen: {sheet:?}"
-        );
-        assert!(
-            !ctx.memory(|memory| memory.focused().is_some()),
-            "opening the list focused a field, raising the keyboard"
         );
         let before = text_positions(&frame(&mut app, &ctx, Vec::new()));
         let open_in = before
@@ -3023,7 +3016,7 @@ mod tests {
             before.get("Play next"),
             open_in
         );
-        swipe(&mut app, &ctx, egui::pos2(206.0, 700.0), 300.0);
+        swipe(&mut app, &ctx, egui::pos2(206.0, height - 120.0), 300.0);
         for _ in 0..30 {
             frame(&mut app, &ctx, Vec::new());
         }
@@ -3033,8 +3026,184 @@ mod tests {
             .copied()
             .unwrap_or_else(|| panic!("the sheet closed under a swipe: {after:?}"));
         assert!(
-            now.y < open_in.y - 100.0 && now.y < 880.0,
+            now.y < open_in.y - 100.0 && now.y < height,
             "a swipe did not scroll the sheet: {open_in:?} then {now:?}"
+        );
+        // Back to the top of the sheet, where "Add to playlist" is.
+        swipe(&mut app, &ctx, egui::pos2(206.0, 150.0), -600.0);
+        for _ in 0..30 {
+            frame(&mut app, &ctx, Vec::new());
+        }
+        let add = text_positions(&frame(&mut app, &ctx, Vec::new()))
+            .get("Add to playlist")
+            .copied()
+            .unwrap_or(add);
+        tap(&mut app, &ctx, add + vec2(4.0, 6.0));
+        assert!(
+            app.actions.iter().any(|action| matches!(
+                action,
+                Action::ShowDialog(crate::model::Dialog::AddToPlaylist { .. })
+            )),
+            "Add to playlist did not open its screen: {:?}",
+            app.actions
+        );
+        assert!(
+            !ctx.memory(|memory| memory.focused().is_some()),
+            "Add to playlist focused a field, raising the keyboard"
+        );
+        SCREEN.with(|screen| screen.set(vec2(412.0, 880.0)));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// Spotify's playlist keeps its green play button on screen: once its
+    /// place scrolls under the top bar, it stays astride the bar's foot,
+    /// and still plays.
+    #[cfg(feature = "demo")]
+    #[test]
+    fn a_scrolled_playlist_keeps_its_play_button_under_the_bar() {
+        let (mut app, ctx, root) = demo_phone("phone-pinned-play");
+        ctx.enable_accesskit();
+        app.open(Page::Playlist("pl1".into()));
+        for action in std::mem::take(&mut app.actions) {
+            app.apply(action, &ctx);
+        }
+        for _ in 0..3 {
+            frame(&mut app, &ctx, Vec::new());
+        }
+        let play = |app: &mut App| {
+            let output = frame(app, &ctx, Vec::new());
+            let tree = output.platform_output.accesskit_update.expect("a tree");
+            // The page's big button, not the mini player's small one.
+            tree.nodes.iter().find_map(|(_, node)| {
+                let label = node.label()?;
+                (node.supports_action(egui::accesskit::Action::Click)
+                    && (label == "Play" || label == "Pause"))
+                    .then(|| node.bounds())
+                    .flatten()
+                    .map(|b| {
+                        Rect::from_min_max(
+                            pos2(b.x0 as f32, b.y0 as f32),
+                            pos2(b.x1 as f32, b.y1 as f32),
+                        )
+                    })
+                    .filter(|rect| rect.width() > 50.0)
+            })
+        };
+        let before = play(&mut app).expect("no play button on the page");
+        for _ in 0..3 {
+            swipe(&mut app, &ctx, pos2(206.0, 700.0), 500.0);
+        }
+        for _ in 0..3 {
+            frame(&mut app, &ctx, Vec::new());
+        }
+        let pinned = play(&mut app).expect("the play button scrolled away");
+        assert!(
+            (pinned.center().y - TOP_BAR_HEIGHT).abs() < 8.0,
+            "not at the bar's foot: {pinned:?} (was {before:?})"
+        );
+        assert!(
+            (pinned.center().x - before.center().x).abs() < 1.0,
+            "moved sideways: {pinned:?}"
+        );
+        tap(&mut app, &ctx, pinned.center());
+        assert!(
+            app.actions.iter().any(|action| matches!(
+                action,
+                Action::TogglePlay | Action::PlayFromRow { .. } | Action::PlayContext { .. }
+            )),
+            "a tap on the pinned button did nothing: {:?}",
+            app.actions
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// "Add to playlist" opens Spotify's screen of its own on the phone:
+    /// Cancel, the playlists to tick with Liked Songs first, and Done,
+    /// which alone changes anything.
+    #[cfg(feature = "demo")]
+    #[test]
+    fn add_to_playlist_is_a_screen_with_ticks_and_done() {
+        let (mut app, ctx, root) = demo_phone("phone-add-to-playlist");
+        let track = app
+            .offline_catalogue
+            .as_ref()
+            .and_then(|catalogue| catalogue.tracks.as_ref())
+            .expect("demo songs")
+            .items
+            .iter()
+            .find(|track| app.is_saved(&track.uri) == Some(false))
+            .expect("a song not in Liked Songs")
+            .clone();
+        let uri = track.uri.clone();
+        let open = |app: &mut App| {
+            app.dialog = Some(crate::model::Dialog::AddToPlaylist {
+                item: Box::new(crate::api::models::PlayableItem::Track(track.clone())),
+            });
+        };
+        let run = |app: &mut App, events: Vec<egui::Event>| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(test_screen()),
+                    events,
+                    ..Default::default()
+                },
+                // The screen alone: the page under it has its own Liked
+                // Songs.
+                |ui| super::super::dialogs::show(app, ui.ctx()),
+            );
+            output.textures_delta.clear();
+            text_positions(&output)
+        };
+        let tap_at = |app: &mut App, at: egui::Pos2| {
+            let press = |pressed| egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            run(app, vec![egui::Event::PointerMoved(at), press(true)]);
+            run(app, vec![press(false)]);
+        };
+        open(&mut app);
+        run(&mut app, Vec::new());
+        let shown = run(&mut app, Vec::new());
+        for words in ["Add to playlist", "Cancel", "Liked Songs", "Done"] {
+            assert!(shown.contains_key(words), "no {words}: {shown:?}");
+        }
+        // Ticking Liked Songs changes nothing until Done.
+        tap_at(&mut app, shown["Liked Songs"] + vec2(4.0, 6.0));
+        assert!(
+            app.actions.is_empty(),
+            "a tick acted at once: {:?}",
+            app.actions
+        );
+        let shown = run(&mut app, Vec::new());
+        tap_at(&mut app, shown["Done"] + vec2(4.0, 6.0));
+        assert!(
+            app.actions
+                .iter()
+                .any(|action| matches!(action, Action::ToggleSaved(saved) if *saved == uri)),
+            "Done did not save the song: {:?}",
+            app.actions
+        );
+        assert!(
+            app.actions
+                .iter()
+                .any(|action| matches!(action, Action::CloseDialog))
+        );
+        // Cancel drops the ticks.
+        app.actions.clear();
+        app.dialog = None;
+        run(&mut app, Vec::new());
+        open(&mut app);
+        let shown = run(&mut app, Vec::new());
+        tap_at(&mut app, shown["Liked Songs"] + vec2(4.0, 6.0));
+        let shown = run(&mut app, Vec::new());
+        tap_at(&mut app, shown["Cancel"] + vec2(4.0, 6.0));
+        assert!(
+            matches!(app.actions.as_slice(), [Action::CloseDialog]),
+            "Cancel did more than close: {:?}",
+            app.actions
         );
         let _ = std::fs::remove_dir_all(root);
     }
@@ -5276,10 +5445,13 @@ mod tests {
             "{:?}",
             app.actions
         );
-        assert!(!egui::Popup::is_id_open(
-            &ctx,
-            Id::new("phone-mini-playlists")
-        ));
+        assert!(
+            !app.actions
+                .iter()
+                .any(|action| matches!(action, Action::ShowDialog(_))),
+            "an unsaved song's button only saves it: {:?}",
+            app.actions
+        );
         app.actions.clear();
         app.saved.insert(uri.clone(), true);
         tap(&mut app, &ctx, add);
@@ -5290,10 +5462,15 @@ mod tests {
             "a saved song's button opens the playlists: {:?}",
             app.actions
         );
-        assert!(egui::Popup::is_id_open(
-            &ctx,
-            Id::new("phone-mini-playlists")
-        ));
+        assert!(
+            app.actions.iter().any(|action| matches!(
+                action,
+                Action::ShowDialog(crate::model::Dialog::AddToPlaylist { item })
+                    if item.uri() == uri
+            )),
+            "a saved song's button opens the Add to playlist screen: {:?}",
+            app.actions
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 

@@ -9,7 +9,11 @@ use crate::theme;
 
 pub fn show(app: &mut App, ctx: &egui::Context) {
     let Some(dialog) = app.dialog.clone() else {
-        ctx.data_mut(|data| data.remove::<bool>(egui::Id::new(AUTOFOCUSED)));
+        ctx.data_mut(|data| {
+            data.remove::<bool>(egui::Id::new(AUTOFOCUSED));
+            data.remove::<String>(egui::Id::new(ADD_QUERY));
+            data.remove::<super::widgets::PlaylistChecks>(egui::Id::new(ADD_CHECKS));
+        });
         return;
     };
     if let Dialog::CoverArt { url, shown, title } = &dialog {
@@ -18,6 +22,10 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
     }
     if super::phone::enabled() && matches!(dialog, Dialog::CreatePlaylist { .. }) {
         phone_create_playlist(app, ctx);
+        return;
+    }
+    if let Dialog::AddToPlaylist { item } = &dialog {
+        phone_add_to_playlist(app, ctx, item);
         return;
     }
     let palette = app.palette;
@@ -52,7 +60,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
             ui.set_width(width);
             match dialog {
                 // Drawn by cover_art above.
-                Dialog::CoverArt { .. } => {}
+                Dialog::CoverArt { .. } | Dialog::AddToPlaylist { .. } => {}
                 Dialog::PersonalAppIntro => {
                     theme::text(ui, gettext(locale, "Register Spotifast with Spotify"), theme::bold(20.0), palette.text);
                     ui.add_space(12.0);
@@ -339,6 +347,127 @@ fn duplicate_message(
         .into(),
     };
     message.replace("{playlist}", playlist_name)
+}
+
+/// What the phone's "Add to playlist" screen holds while open: the filter
+/// and the ticks, dropped when it closes.
+const ADD_QUERY: &str = "phone-add-to-playlist-query";
+const ADD_CHECKS: &str = "phone-add-to-playlist-checks";
+
+/// Spotify's phone "Add to playlist" screen: Cancel and the title at the
+/// top, the playlists to tick (Liked Songs first), and Done at the foot.
+/// Nothing changes until Done.
+fn phone_add_to_playlist(
+    app: &mut App,
+    ctx: &egui::Context,
+    item: &crate::api::models::PlayableItem,
+) {
+    let palette = app.palette;
+    let locale = app.locale;
+    let screen = ctx.content_rect();
+    let saved = app.is_saved(item.uri()).unwrap_or(false);
+    let checks_id = egui::Id::new(ADD_CHECKS);
+    let query_id = egui::Id::new(ADD_QUERY);
+    let mut checks = ctx
+        .data(|data| data.get_temp::<super::widgets::PlaylistChecks>(checks_id))
+        .filter(|checks| checks.uri == item.uri())
+        .unwrap_or_else(|| super::widgets::PlaylistChecks::new(app, item).liked_at_open(saved));
+    let mut query = ctx
+        .data(|data| data.get_temp::<String>(query_id))
+        .unwrap_or_default();
+    super::phone::set_top_colour(ctx, palette.window);
+    let header = 56.0;
+    let foot = 88.0;
+    let mut cancel = false;
+    let mut done = false;
+    egui::Modal::new(egui::Id::new("dialog"))
+        .frame(Frame::new().fill(palette.window))
+        .backdrop_color(palette.window)
+        .show(ctx, |ui| {
+            ui.set_width(screen.width());
+            ui.set_height(screen.height());
+            let top = egui::Rect::from_min_size(screen.min, egui::vec2(screen.width(), header));
+            let title = ui.painter().layout_no_wrap(
+                gettext(locale, "Add to playlist").into_owned(),
+                theme::bold(16.0),
+                palette.text,
+            );
+            ui.painter()
+                .galley(top.center() - title.size() / 2.0, title, palette.text);
+            let cancel_rect = egui::Rect::from_min_size(
+                egui::pos2(top.left() + 8.0, top.top()),
+                egui::vec2(88.0, header),
+            );
+            cancel = ui
+                .put(
+                    cancel_rect,
+                    egui::Button::new(
+                        egui::RichText::new(gettext(locale, "Cancel"))
+                            .font(theme::semibold(15.0))
+                            .color(palette.text),
+                    )
+                    .frame(false),
+                )
+                .clicked();
+            ui.add_space(header);
+            let list = egui::Rect::from_min_max(
+                egui::pos2(screen.left() + 16.0, top.bottom()),
+                egui::pos2(screen.right() - 16.0, screen.bottom() - foot),
+            );
+            ui.scope_builder(egui::UiBuilder::new().max_rect(list), |ui| {
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        super::widgets::playlist_picker(
+                            ui,
+                            app,
+                            std::slice::from_ref(item),
+                            &mut query,
+                            Some(&mut checks),
+                        );
+                        ui.add_space(24.0);
+                    });
+            });
+            let done_rect = egui::Rect::from_center_size(
+                egui::pos2(screen.center().x, screen.bottom() - foot / 2.0),
+                egui::vec2(120.0, 48.0),
+            );
+            done = ui
+                .scope_builder(
+                    egui::UiBuilder::new().max_rect(done_rect).layout(
+                        egui::Layout::centered_and_justified(egui::Direction::LeftToRight),
+                    ),
+                    |ui| {
+                        // Spotify's big green Done.
+                        ui.add(
+                            egui::Button::new(
+                                egui::RichText::new(gettext(locale, "Done"))
+                                    .font(theme::bold(16.0))
+                                    .color(palette.on_accent),
+                            )
+                            .fill(palette.accent)
+                            .corner_radius(egui::CornerRadius::same(24))
+                            .min_size(egui::vec2(120.0, 48.0)),
+                        )
+                    },
+                )
+                .inner
+                .clicked();
+        });
+    if done {
+        if checks.toggles_liked(app.is_saved(item.uri()).unwrap_or(false)) {
+            app.actions.push(Action::ToggleSaved(item.uri().to_owned()));
+        }
+        let changes = checks.changes(app, item);
+        app.actions.extend(changes);
+    }
+    if done || cancel {
+        app.actions.push(Action::CloseDialog);
+    }
+    ctx.data_mut(|data| {
+        data.insert_temp(checks_id, checks);
+        data.insert_temp(query_id, query);
+    });
 }
 
 /// Marks that the open dialog's field has taken focus once.

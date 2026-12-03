@@ -1600,7 +1600,21 @@ fn item_menu_at(
         if menu_item(ui, &palette, Some(icon), &text) {
             app.actions.push(Action::ToggleSaved(uri.clone()));
         }
-        add_to_playlist_menu(ui, app, std::slice::from_ref(item));
+        if super::phone::enabled() {
+            // Spotify's phone app opens a screen of its own for this.
+            if menu_item(
+                ui,
+                &palette,
+                Some(Icon::ListPlus),
+                &gettext(locale, "Add to playlist"),
+            ) {
+                app.actions.push(Action::ShowDialog(Dialog::AddToPlaylist {
+                    item: Box::new(item.clone()),
+                }));
+            }
+        } else {
+            add_to_playlist_menu(ui, app, std::slice::from_ref(item));
+        }
     } else if menu_item(
         ui,
         &palette,
