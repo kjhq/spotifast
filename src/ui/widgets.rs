@@ -4437,6 +4437,68 @@ pub fn search_field_sized(
 }
 
 /// A toggle drawn as a switch.
+/// A drop-down choice: egui's combo box on a desktop. On a phone, a field
+/// that opens its choices in a bottom sheet under `title`, a tap on one
+/// closing it, as Spotify's settings choose; a combo box's small popup
+/// stayed where it opened while the page scrolled under it.
+pub fn choice_box<R>(
+    ui: &mut Ui,
+    palette: &Palette,
+    id_salt: &str,
+    title: &str,
+    selected: &str,
+    width: f32,
+    content: impl FnOnce(&mut Ui) -> R,
+) -> egui::Response {
+    if !super::phone::enabled() {
+        return egui::ComboBox::from_id_salt(id_salt)
+            .selected_text(selected)
+            .width(width)
+            .show_ui(ui, content)
+            .response;
+    }
+    let (rect, _) = ui.allocate_exact_size(vec2(width, 40.0), Sense::hover());
+    let response = ui.interact(rect, egui::Id::new(("choice-box", id_salt)), Sense::click());
+    if ui.is_rect_visible(rect) {
+        ui.painter().rect_filled(rect, 6.0, palette.surface);
+        let chevron = Rect::from_center_size(
+            egui::pos2(rect.right() - 20.0, rect.center().y),
+            Vec2::splat(18.0),
+        );
+        crate::bidi::paint_line_elided(
+            ui.painter(),
+            rect.left() + 12.0,
+            chevron.left() - 6.0,
+            rect.center().y,
+            selected,
+            theme::regular(14.0),
+            palette.text,
+        );
+        theme::paint_icon(ui, Icon::ChevronDown, chevron, 18.0, palette.secondary);
+    }
+    egui::Popup::menu(&response)
+        .phone_sheet(palette)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
+        .show_sheet(|ui| {
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.add_space(8.0);
+                theme::text(ui, title, theme::bold(16.0), palette.text);
+            });
+            ui.add_space(8.0);
+            ui.with_layout(Layout::top_down_justified(Align::Min), |ui| {
+                let style = ui.style_mut();
+                style.spacing.button_padding = vec2(12.0, 14.0);
+                style.spacing.item_spacing.y = 2.0;
+                style
+                    .text_styles
+                    .insert(egui::TextStyle::Button, theme::regular(16.0));
+                content(ui)
+            });
+        });
+    response
+}
+
 /// How wide a [`switch`] is, for the settings row it sits in.
 pub const SWITCH_WIDTH: f32 = 40.0;
 

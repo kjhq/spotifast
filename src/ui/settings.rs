@@ -1453,10 +1453,14 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                             .as_deref()
                             .map(|filename| fastframe_theme::display_name(filename).into())
                             .unwrap_or_else(|| app.settings.theme.label(locale));
-                        let response = egui::ComboBox::from_id_salt("appearance_theme")
-                            .selected_text(selected.as_ref())
-                            .width(200.0_f32.min(ui.available_width()))
-                            .show_ui(ui, |ui| {
+                        let response = widgets::choice_box(
+                            ui,
+                            &palette,
+                            "appearance_theme",
+                            theme_title.as_ref(),
+                            selected.as_ref(),
+                            200.0_f32.min(ui.available_width()),
+                            |ui| {
                                 for choice in ThemeChoice::ALL {
                                     if ui
                                         .selectable_label(
@@ -1485,8 +1489,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                                             .push(Action::SetCustomTheme(theme.filename.clone()));
                                     }
                                 }
-                            });
-                        response.response.widget_info(|| {
+                            },
+                        );
+                        response.widget_info(|| {
                             let mut info = egui::WidgetInfo::labeled(
                                 egui::WidgetType::ComboBox,
                                 ui.is_enabled(),
@@ -2882,10 +2887,15 @@ fn pair_picker(app: &mut App, ui: &mut egui::Ui, base: fastframe_theme::Base, na
         fastframe_theme::Base::Light => "appearance_light_theme",
         fastframe_theme::Base::Dark => "appearance_dark_theme",
     };
-    let response = egui::ComboBox::from_id_salt(salt)
-        .selected_text(selected.as_ref())
-        .width(200.0_f32.min(ui.available_width()))
-        .show_ui(ui, |ui| {
+    let palette = app.palette;
+    let response = widgets::choice_box(
+        ui,
+        &palette,
+        salt,
+        name,
+        selected.as_ref(),
+        200.0_f32.min(ui.available_width()),
+        |ui| {
             if ui
                 .selectable_label(current.is_none(), own.as_ref())
                 .clicked()
@@ -2908,8 +2918,9 @@ fn pair_picker(app: &mut App, ui: &mut egui::Ui, base: fastframe_theme::Base, na
                         .push(Action::SetPairTheme(base, Some(theme.filename.clone())));
                 }
             }
-        });
-    response.response.widget_info(|| {
+        },
+    );
+    response.widget_info(|| {
         let mut info = egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, ui.is_enabled(), name);
         info.current_text_value = Some(selected.to_string());
         info

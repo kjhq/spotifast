@@ -3006,6 +3006,67 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    /// A setting's drop-down opens its choices in a sheet at the foot, as
+    /// Spotify's settings do, and a tap on one picks it and closes it: a
+    /// desktop combo box's popup stayed put while the page scrolled.
+    #[cfg(feature = "demo")]
+    #[test]
+    fn a_settings_choice_opens_as_a_sheet() {
+        let (mut app, ctx, root) = demo_phone("phone-settings-choice");
+        ctx.enable_accesskit();
+        app.open(Page::Settings);
+        for action in std::mem::take(&mut app.actions) {
+            app.apply(action, &ctx);
+        }
+        let find = |app: &mut App, role: egui::accesskit::Role, label: &str| {
+            let output = frame(app, &ctx, Vec::new());
+            let tree = output.platform_output.accesskit_update.expect("a tree");
+            tree.nodes
+                .iter()
+                .find(|(_, node)| node.role() == role && node.label() == Some(label))
+                .and_then(|(_, node)| node.bounds())
+                .map(|b| egui::pos2(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32))
+        };
+        let mut field = None;
+        for _ in 0..40 {
+            frame(&mut app, &ctx, Vec::new());
+            if let Some(at) = find(&mut app, egui::accesskit::Role::ComboBox, "Theme")
+                && (150.0..650.0).contains(&at.y)
+            {
+                field = Some(at);
+                break;
+            }
+            swipe(&mut app, &ctx, egui::pos2(206.0, 650.0), 40.0);
+            // Still gliding, the page takes a tap as a stop.
+            for _ in 0..60 {
+                frame(&mut app, &ctx, Vec::new());
+            }
+        }
+        let field = field.expect("never found the Theme choice");
+        tap(&mut app, &ctx, field);
+        frame(&mut app, &ctx, Vec::new());
+        assert_sheet_spans(&ctx, "theme");
+        let light = find(&mut app, egui::accesskit::Role::Button, "Light")
+            .expect("no Light choice in the sheet");
+        assert!(
+            light.y > 500.0,
+            "the choices are not at the foot: {light:?}"
+        );
+        tap(&mut app, &ctx, light);
+        assert!(
+            app.actions.iter().any(|action| matches!(
+                action,
+                Action::SetTheme(crate::settings::ThemeChoice::Light)
+            )),
+            "picking Light did nothing: {:?}",
+            app.actions
+        );
+        frame(&mut app, &ctx, Vec::new());
+        frame(&mut app, &ctx, Vec::new());
+        assert!(!egui::Popup::is_any_open(&ctx), "the sheet stayed open");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     /// A setting's switch sits beside its title at the right edge, as in
     /// Spotify's settings, not on a line of its own under the words.
     #[cfg(feature = "demo")]

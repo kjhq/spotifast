@@ -95,6 +95,7 @@ fn run(android: AndroidApp) -> eframe::Result<()> {
                 keyboard_seen: false,
                 font_read: None,
                 bar_colour: None,
+                navigation_colour: None,
             }))
         }),
     )
@@ -144,6 +145,15 @@ fn leave_to_background() {
 
 /// Colours the status bar as the top of the screen below it.
 fn set_status_bar_colour(colour: egui::Color32) {
+    set_bar_colour(jni::jni_str!("setStatusBarColour"), colour);
+}
+
+/// Colours the navigation bar as the foot of the page above it.
+fn set_navigation_bar_colour(colour: egui::Color32) {
+    set_bar_colour(jni::jni_str!("setNavigationBarColour"), colour);
+}
+
+fn set_bar_colour(method: &jni::strings::JNIStr, colour: egui::Color32) {
     use jni::{JavaVM, jni_sig, jni_str};
     let [red, green, blue, _] = colour.to_array();
     let argb = i32::from_be_bytes([0xff, red, green, blue]);
@@ -152,7 +162,7 @@ fn set_status_bar_colour(colour: egui::Color32) {
             let activity = env.load_class(jni_str!("dev.kjhq.spotifast.MainActivity"))?;
             env.call_static_method(
                 &activity,
-                jni_str!("setStatusBarColour"),
+                method,
                 jni_sig!((int) -> void),
                 &[jni::objects::JValue::Int(argb)],
             )?;
@@ -160,7 +170,7 @@ fn set_status_bar_colour(colour: egui::Color32) {
         })
     });
     if let Err(error) = result {
-        log::warn!("unable to colour the status bar: {error}");
+        log::warn!("unable to colour a system bar: {error}");
     }
 }
 
@@ -293,6 +303,8 @@ struct Phone {
     font_read: Option<std::time::Instant>,
     /// The status bar's colour as last set.
     bar_colour: Option<egui::Color32>,
+    /// The navigation bar's colour, last set.
+    navigation_colour: Option<egui::Color32>,
 }
 
 impl Phone {
@@ -459,6 +471,11 @@ impl eframe::App for Phone {
         {
             self.bar_colour = Some(colour);
             set_status_bar_colour(colour);
+        }
+        let foot = self.app.palette.window;
+        if self.navigation_colour != Some(foot) {
+            self.navigation_colour = Some(foot);
+            set_navigation_bar_colour(foot);
         }
         // Read after the fields are drawn: the next frame sets the keyboard
         // up for the field that has focus.

@@ -65,6 +65,25 @@ public class MainActivity extends GameActivity {
     }
 
     /**
+     * Colours the navigation bar as the foot of the app's page, so a light
+     * theme does not end in a dark strip, with buttons that stay readable.
+     */
+    public static void setNavigationBarColour(int argb) {
+        MAIN.post(() -> {
+            if (current == null) {
+                return;
+            }
+            current.getWindow().setNavigationBarColor(argb);
+            int red = (argb >> 16) & 0xff;
+            int green = (argb >> 8) & 0xff;
+            int blue = argb & 0xff;
+            boolean light = red * 299 + green * 587 + blue * 114 > 160_000;
+            new WindowInsetsControllerCompat(current.getWindow(), current.getWindow().getDecorView())
+                    .setAppearanceLightNavigationBars(light);
+        });
+    }
+
+    /**
      * Puts text on Android's clipboard. egui keeps a clipboard of its own on
      * Android that no other app can read, so a copied link went nowhere.
      */
