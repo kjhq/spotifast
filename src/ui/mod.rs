@@ -352,7 +352,17 @@ pub(crate) fn page_panel(app: &mut App, ui: &mut egui::Ui, phone: bool) {
                 && !plain
                 && let Some((top, bottom)) = header_wash(&palette, overview, tint)
             {
-                widgets::paint_vertical_gradient(ui, header_rect(rect, scrolled), top, bottom);
+                let header = header_rect(rect, scrolled);
+                widgets::paint_vertical_gradient(ui, header, top, bottom);
+                // The status bar above continues the wash, as Spotify's
+                // does over an album's colour.
+                if phone {
+                    let along = ((rect.top() - header.top()) / header.height()).clamp(0.0, 1.0);
+                    phone::set_top_colour(
+                        ui.ctx(),
+                        palette.window.blend(top.lerp_to_gamma(bottom, along)),
+                    );
+                }
             }
             ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
             // egui fades a scrolled page's edge into the panel's plain
@@ -372,6 +382,7 @@ pub(crate) fn page_panel(app: &mut App, ui: &mut egui::Ui, phone: bool) {
             };
             if phone {
                 if !floating_bar {
+                    collection_bar(app, ui, rect, &page, scrolled, tint);
                     phone::top_bar(app, ui);
                 }
             } else {
@@ -480,6 +491,48 @@ pub(crate) fn page_panel(app: &mut App, ui: &mut egui::Ui, phone: bool) {
                 header_shadow(ui, scroll.inner_rect, scroll.state.offset.y, palette.dark);
             }
         });
+}
+
+/// A playlist's, album's or podcast's bar on the phone fills with its
+/// colour and shows its name once the name under the cover has scrolled
+/// away, as Spotify's does. Drawn before the back button, from the
+/// previous frame's scroll.
+fn collection_bar(
+    app: &App,
+    ui: &egui::Ui,
+    panel: Rect,
+    page: &Page,
+    scrolled: f32,
+    tint: Option<Color32>,
+) {
+    let title = match page {
+        Page::Playlist(id) => app
+            .playlist_pages
+            .get(id)
+            .and_then(|page| page.playlist.get())
+            .map(|playlist| playlist.name.clone()),
+        Page::Album(id) => app
+            .album_pages
+            .get(id)
+            .and_then(|page| page.album.get())
+            .map(|album| album.name.clone()),
+        Page::Show(id) => app
+            .show_pages
+            .get(id)
+            .and_then(|page| page.show.get())
+            .map(|show| show.name.clone()),
+        _ => return,
+    };
+    // The cover is as the phone's hero sizes it; its name sits under it.
+    let width = panel.width() - 2.0 * phone::PAGE_PADDING;
+    let cover = (width * 0.62).min(280.0);
+    let solid = ((scrolled - cover - 26.0) / 30.0).clamp(0.0, 1.0);
+    let bar = Rect::from_min_size(panel.min, vec2(panel.width(), phone::TOP_BAR_HEIGHT));
+    let fill = phone::solid_bar(ui, &app.palette, bar, solid, title.as_deref(), tint);
+    if solid > 0.0 {
+        let under = phone::top_colour(ui.ctx()).unwrap_or(app.palette.window);
+        phone::set_top_colour(ui.ctx(), under.lerp_to_gamma(fill, solid));
+    }
 }
 
 /// Where the page last drawn and whether it was wider than its screen.

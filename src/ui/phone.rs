@@ -27,7 +27,7 @@ const MINI_GAP: f32 = 8.0;
 /// How far above the mini player the page starts fading to black.
 const FADE_LEAD: f32 = 48.0;
 /// The top bar of a page that is not a tab's own: a back button.
-const TOP_BAR_HEIGHT: f32 = 48.0;
+pub(crate) const TOP_BAR_HEIGHT: f32 = 48.0;
 
 /// Whether the window is a phone's: always on Android, and on a computer
 /// when `SPOTIFAST_PHONE` is set, to try the layout without a phone.
@@ -87,7 +87,7 @@ pub(crate) fn top_colour(ctx: &egui::Context) -> Option<Color32> {
     ctx.data(|data| data.get_temp::<Color32>(top_colour_id()))
 }
 
-fn set_top_colour(ctx: &egui::Context, colour: Color32) {
+pub(crate) fn set_top_colour(ctx: &egui::Context, colour: Color32) {
     ctx.data_mut(|data| data.insert_temp(top_colour_id(), colour));
 }
 
@@ -589,6 +589,47 @@ pub(crate) fn top_bar(app: &mut App, ui: &mut egui::Ui) {
     }
 }
 
+/// The top bar filled with the page's colour, `solid` of the way, with the
+/// page's name in the middle, as Spotify's bar is once the page's own name
+/// has scrolled away. Returns the full fill.
+pub(crate) fn solid_bar(
+    ui: &egui::Ui,
+    palette: &theme::Palette,
+    bar: Rect,
+    solid: f32,
+    title: Option<&str>,
+    tint: Option<Color32>,
+) -> Color32 {
+    let fill = tint.map_or(palette.window, |tint| {
+        palette.window.lerp_to_gamma(tint, 0.55)
+    });
+    if solid <= 0.0 {
+        return fill;
+    }
+    ui.painter()
+        .rect_filled(bar, 0.0, fill.gamma_multiply(solid));
+    if let Some(title) = title {
+        let room = bar.width() - 2.0 * (PAGE_PADDING + 40.0);
+        let galley = ui.painter().layout(
+            title.to_owned(),
+            theme::bold(16.0),
+            palette.text.gamma_multiply(solid),
+            room,
+        );
+        // One line, cut short when long.
+        let mut job = (*galley.job).clone();
+        job.wrap.max_rows = 1;
+        job.wrap.break_anywhere = true;
+        let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
+        ui.painter().galley(
+            bar.center() - galley.size() / 2.0,
+            galley,
+            palette.text.gamma_multiply(solid),
+        );
+    }
+    fill
+}
+
 /// The back button over a page whose photo runs to the top of the screen.
 /// Once the photo has scrolled away the bar fills with the page's colour
 /// and shows its title, as Spotify's artist pages do.
@@ -605,25 +646,9 @@ pub(crate) fn floating_top_bar(
     // The photo is three quarters as tall as it is wide.
     let photo = page.width() * 0.75;
     let solid = ((scrolled - (photo - 2.0 * TOP_BAR_HEIGHT)) / TOP_BAR_HEIGHT).clamp(0.0, 1.0);
-    if solid > 0.0 {
-        let fill = tint.map_or(palette.window, |tint| {
-            palette.window.lerp_to_gamma(tint, 0.55)
-        });
-        ui.painter()
-            .rect_filled(bar, 0.0, fill.gamma_multiply(solid));
-        if let Some(title) = title {
-            let font = theme::bold(16.0);
-            let room = bar.width() - 2.0 * (PAGE_PADDING + 40.0);
-            let galley = ui.painter().layout(
-                title.to_owned(),
-                font,
-                palette.text.gamma_multiply(solid),
-                room,
-            );
-            ui.painter()
-                .galley(bar.center() - galley.size() / 2.0, galley, palette.text);
-        }
-    }
+    let fill = solid_bar(ui, &palette, bar, solid, title, tint);
+    // The status bar above takes the photo's colour, then the bar's.
+    set_top_colour(ui.ctx(), fill);
     // A dark disc keeps the arrow readable on a pale photo.
     let button = Rect::from_center_size(
         pos2(bar.left() + PAGE_PADDING + 10.0, bar.center().y),
@@ -2100,6 +2125,46 @@ mod tests {
             app.actions
                 .iter()
                 .any(|action| matches!(action, Action::Back)),
+            "the back button took no tap: {:?}",
+            app.actions
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// Once a playlist's name has scrolled away the bar fills and shows it,
+    /// as Spotify's does; the back button stays over it, and the bar is
+    /// plain while the name is still in view.
+    #[cfg(feature = "demo")]
+    #[test]
+    fn a_playlist_names_itself_in_the_bar_once_scrolled() {
+        let (mut app, ctx, root) = demo_phone("phone-playlist-bar");
+        app.open(Page::Home);
+        app.open(Page::Playlist("pl1".into()));
+        for action in std::mem::take(&mut app.actions) {
+            app.apply(action, &ctx);
+        }
+        for _ in 0..3 {
+            frame(&mut app, &ctx, Vec::new());
+        }
+        let in_bar = |output: &egui::FullOutput| {
+            output.shapes.iter().any(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) => {
+                    text.galley.text() == "Late night focus"
+                        && text.pos.y < TOP_BAR_HEIGHT
+                        && text.pos.x > 100.0
+                }
+                _ => false,
+            })
+        };
+        assert!(!in_bar(&frame(&mut app, &ctx, Vec::new())), "named before scrolling");
+        swipe(&mut app, &ctx, egui::pos2(200.0, 700.0), 500.0);
+        for _ in 0..30 {
+            frame(&mut app, &ctx, Vec::new());
+        }
+        assert!(in_bar(&frame(&mut app, &ctx, Vec::new())), "no name in the bar");
+        tap(&mut app, &ctx, egui::pos2(20.0, 24.0));
+        assert!(
+            app.actions.iter().any(|action| matches!(action, Action::Back)),
             "the back button took no tap: {:?}",
             app.actions
         );
