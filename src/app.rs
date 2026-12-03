@@ -10709,8 +10709,11 @@ impl App {
     /// else goes back a page. False when there is nothing left to go back
     /// to, so the phone can leave the app (still playing).
     #[cfg(any(target_os = "android", test))]
-    pub(crate) fn back_pressed(&mut self) -> bool {
-        if self.dialog.is_some() {
+    pub(crate) fn back_pressed(&mut self, ctx: &egui::Context) -> bool {
+        // A menu or sheet open over the page closes first, and only it.
+        if egui::Popup::is_any_open(ctx) {
+            egui::Popup::close_all(ctx);
+        } else if self.dialog.is_some() {
             self.actions.push(Action::CloseDialog);
         } else if self.show_devices {
             self.show_devices = false;
@@ -25646,17 +25649,17 @@ mod tests {
         app.open(Page::Search);
         app.actions.clear();
         app.show_devices = true;
-        assert!(app.back_pressed());
+        let ctx = egui::Context::default();
+        assert!(app.back_pressed(&ctx));
         assert!(!app.show_devices);
         assert!(app.actions.is_empty());
-        assert!(app.back_pressed());
+        assert!(app.back_pressed(&ctx));
         assert!(matches!(app.actions.as_slice(), [Action::Back]));
-        let ctx = egui::Context::default();
         for action in std::mem::take(&mut app.actions) {
             app.apply(action, &ctx);
         }
         assert!(!app.can_go_back());
-        assert!(!app.back_pressed());
+        assert!(!app.back_pressed(&ctx));
         assert!(app.actions.is_empty());
     }
 

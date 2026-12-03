@@ -265,7 +265,7 @@ impl eframe::App for Phone {
         // Android's back button or gesture arrives as the browser's Back key.
         let back =
             ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::BrowserBack));
-        if back && !self.app.back_pressed() {
+        if back && !self.app.back_pressed(ctx) {
             leave_to_background();
         }
         self.app.background_frame(ctx);
