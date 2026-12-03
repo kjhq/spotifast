@@ -61,7 +61,7 @@ class Crawl:
 
     def ad(self, *args: str, check: bool = True) -> str:
         run = subprocess.run(
-            [self.agent_device, *args], capture_output=True, text=True, timeout=120
+            [self.agent_device, *args], check=False, capture_output=True, text=True, timeout=120
         )
         if check and run.returncode != 0:
             raise RuntimeError(f"agent-device {' '.join(args)}: {run.stderr or run.stdout}")
@@ -69,7 +69,7 @@ class Crawl:
 
     def adb(self, *args: str, timeout: float = 60) -> str:
         return subprocess.run(
-            ["adb", "-s", self.serial, *args], capture_output=True, text=True, timeout=timeout
+            ["adb", "-s", self.serial, *args], check=False, capture_output=True, text=True, timeout=timeout
         ).stdout
 
     def shot(self, name: str) -> Image.Image:
