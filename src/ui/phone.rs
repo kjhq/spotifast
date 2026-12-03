@@ -160,6 +160,7 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
             let palette = app.palette;
             app.palette = player_palette(palette);
             now_playing(app, ui, now);
+            sleep_timer_sheet(app, ui.ctx());
             app.palette = palette;
             return;
         }
@@ -171,6 +172,7 @@ pub(crate) fn show(app: &mut App, ui: &mut egui::Ui) {
     }
     if matches!(app.page(), Page::Queue) {
         queue_foot(app, ui.ctx(), screen, now.as_ref());
+        sleep_timer_sheet(app, ui.ctx());
     } else {
         bottom_bar(app, ui.ctx(), screen, now.as_ref());
     }
@@ -264,46 +266,65 @@ fn queue_foot(app: &mut App, ctx: &egui::Context, screen: Rect, now: Option<&Now
                 match action {
                     Some(action) if response.clicked() => app.actions.push(action),
                     Some(_) => {}
-                    None => sleep_timer_sheet(app, &response),
+                    None if response.clicked() => egui::Popup::open_id(ui.ctx(), sleep_sheet_id()),
+                    None => {}
                 }
             }
         });
 }
 
+/// The sleep timer sheet's popup id.
+fn sleep_sheet_id() -> Id {
+    Id::new("phone-sleep-timer")
+}
+
 /// Spotify's sleep timer choices, in a sheet; with a timer set, a way to
 /// turn it off first.
-fn sleep_timer_sheet(app: &mut App, button: &egui::Response) {
+fn sleep_timer_sheet(app: &mut App, ctx: &egui::Context) {
     use crate::model::SleepChoice;
+    let id = sleep_sheet_id();
+    if !egui::Popup::is_id_open(ctx, id) {
+        return;
+    }
     let palette = app.palette;
     let locale = app.locale;
     let on = app.sleep_timer.is_some();
-    egui::Popup::menu(button)
-        .id(Id::new("phone-sleep-timer"))
-        .frame(widgets::menu_frame(&palette))
-        .phone_sheet(&palette)
-        .show_sheet(|ui| {
-            widgets::sheet_title(ui, &palette, &gettext(locale, "Sleep timer"));
-            if on && widgets::sheet_choice(ui, &palette, &gettext(locale, "Turn off timer"), false)
-            {
-                app.actions.push(Action::SetSleepTimer(None));
-            }
-            for minutes in [5, 10, 15, 30, 45] {
-                let label = ngettext(locale, "{count} minute", "{count} minutes", minutes)
-                    .replace("{count}", &minutes.to_string());
-                if widgets::sheet_choice(ui, &palette, &label, false) {
-                    app.actions
-                        .push(Action::SetSleepTimer(Some(SleepChoice::Minutes(minutes))));
-                }
-            }
-            if widgets::sheet_choice(ui, &palette, &gettext(locale, "1 hour"), false) {
+    // Opened by id, from the queue's foot or the player's menu; the sheet
+    // places itself across the foot of the screen.
+    egui::Popup::new(
+        id,
+        ctx.clone(),
+        egui::PopupAnchor::Position(egui::Pos2::ZERO),
+        egui::LayerId::background(),
+    )
+    .kind(egui::PopupKind::Menu)
+    .layout(egui::Layout::top_down_justified(egui::Align::Min))
+    .style(egui::containers::menu::menu_style)
+    .open_memory(None)
+    .frame(widgets::menu_frame(&palette))
+    .phone_sheet(&palette)
+    .show_sheet(|ui| {
+        widgets::sheet_title(ui, &palette, &gettext(locale, "Sleep timer"));
+        if on && widgets::sheet_choice(ui, &palette, &gettext(locale, "Turn off timer"), false) {
+            app.actions.push(Action::SetSleepTimer(None));
+        }
+        for minutes in [5, 10, 15, 30, 45] {
+            let label = ngettext(locale, "{count} minute", "{count} minutes", minutes)
+                .replace("{count}", &minutes.to_string());
+            if widgets::sheet_choice(ui, &palette, &label, false) {
                 app.actions
-                    .push(Action::SetSleepTimer(Some(SleepChoice::Minutes(60))));
+                    .push(Action::SetSleepTimer(Some(SleepChoice::Minutes(minutes))));
             }
-            if widgets::sheet_choice(ui, &palette, &gettext(locale, "End of song"), false) {
-                app.actions
-                    .push(Action::SetSleepTimer(Some(SleepChoice::EndOfTrack)));
-            }
-        });
+        }
+        if widgets::sheet_choice(ui, &palette, &gettext(locale, "1 hour"), false) {
+            app.actions
+                .push(Action::SetSleepTimer(Some(SleepChoice::Minutes(60))));
+        }
+        if widgets::sheet_choice(ui, &palette, &gettext(locale, "End of song"), false) {
+            app.actions
+                .push(Action::SetSleepTimer(Some(SleepChoice::EndOfTrack)));
+        }
+    });
 }
 
 /// The tabs, and the mini player above them, float over the foot of the
@@ -1402,7 +1423,14 @@ fn player_header(app: &mut App, ui: &mut egui::Ui) {
             .id(Id::new("phone-player-menu"))
             .frame(widgets::menu_frame(&palette))
             .phone_sheet(&palette)
-            .show_sheet(|ui| widgets::item_menu(ui, app, &item, None, None));
+            .show_sheet(|ui| {
+                widgets::item_menu(ui, app, &item, None, None);
+                // Spotify's player keeps its sleep timer in this menu too.
+                let label = gettext(app.locale, "Sleep timer");
+                if widgets::menu_item(ui, &palette, Some(Icon::Moon), &label) {
+                    egui::Popup::open_id(ui.ctx(), sleep_sheet_id());
+                }
+            });
     }
     let Some(from) = app.playing_from() else {
         return;
@@ -3475,6 +3503,14 @@ mod tests {
         app.sleep_timer = Some(SleepDeadline::EndOf("spotify:track:before".into()));
         app.background_frame(&ctx);
         assert!(app.sleep_timer.is_none() && !app.believed_playing());
+
+        // An hour reads as one, and turning the timer off says so.
+        let said = |app: &App| app.toasts.last().map(|toast| toast.message.clone());
+        app.apply(Action::SetSleepTimer(Some(SleepChoice::Minutes(60))), &ctx);
+        assert_eq!(said(&app).as_deref(), Some("Sleep timer set: 1 hour"));
+        app.apply(Action::SetSleepTimer(None), &ctx);
+        assert!(app.sleep_timer.is_none());
+        assert_eq!(said(&app).as_deref(), Some("Sleep timer turned off"));
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -5064,6 +5100,49 @@ mod tests {
             "{:?}",
             app.actions
         );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// The player's menu offers the sleep timer, as Spotify's does, and
+    /// opens the same sheet the queue's Timer button does.
+    #[cfg(feature = "demo")]
+    #[test]
+    fn the_player_menu_opens_the_sleep_timer() {
+        let (mut app, ctx, root) = demo_phone("phone-player-sleep");
+        ctx.enable_accesskit();
+        // Tall enough for the whole menu, which otherwise scrolls.
+        SCREEN.with(|screen| screen.set(vec2(412.0, 1600.0)));
+        app.set_phone_player(true);
+        app.lyrics = Loadable::Loaded(None);
+        for _ in 0..3 {
+            frame(&mut app, &ctx, Vec::new());
+        }
+        let output = frame(&mut app, &ctx, Vec::new());
+        let tree = output.platform_output.accesskit_update.expect("a tree");
+        let (_, node) = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some("More options"))
+            .expect("no More options in the player");
+        let b = node.bounds().expect("a place");
+        let more = egui::pos2(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32);
+        tap(&mut app, &ctx, more);
+        let shown = text_positions(&frame(&mut app, &ctx, Vec::new()));
+        let entry = *shown
+            .get("Sleep timer")
+            .unwrap_or_else(|| panic!("no Sleep timer in the player's menu: {shown:?}"));
+        tap(&mut app, &ctx, entry + vec2(4.0, 6.0));
+        let shown = text_positions(&frame(&mut app, &ctx, Vec::new()));
+        assert!(
+            shown.contains_key("End of song"),
+            "the timer's sheet did not open: {shown:?}"
+        );
+        assert!(
+            !shown.contains_key("Share"),
+            "the player's menu stayed open under the timer's sheet: {shown:?}"
+        );
+        assert!(app.phone_player_open, "the player closed");
+        SCREEN.with(|screen| screen.set(vec2(412.0, 880.0)));
         let _ = std::fs::remove_dir_all(root);
     }
 

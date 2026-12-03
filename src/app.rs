@@ -13596,18 +13596,20 @@ impl App {
                         self.now_playing().map(|now| SleepDeadline::EndOf(now.uri))
                     }
                 };
-                if let Some(choice) = choice {
-                    self.toast(match choice {
-                        SleepChoice::EndOfTrack => {
-                            gettext(self.locale, "Sleep timer set: end of song").into_owned()
-                        }
-                        SleepChoice::Minutes(minutes) => {
-                            // Translators: {minutes} is a number of minutes.
-                            gettext(self.locale, "Sleep timer set: {minutes} min")
-                                .replace("{minutes}", &minutes.to_string())
-                        }
-                    });
-                }
+                self.toast(match choice {
+                    None => gettext(self.locale, "Sleep timer turned off").into_owned(),
+                    Some(SleepChoice::EndOfTrack) => {
+                        gettext(self.locale, "Sleep timer set: end of song").into_owned()
+                    }
+                    Some(SleepChoice::Minutes(60)) => {
+                        gettext(self.locale, "Sleep timer set: 1 hour").into_owned()
+                    }
+                    Some(SleepChoice::Minutes(minutes)) => {
+                        // Translators: {minutes} is a number of minutes.
+                        gettext(self.locale, "Sleep timer set: {minutes} min")
+                            .replace("{minutes}", &minutes.to_string())
+                    }
+                });
             }
             Action::Next if self.resume_only() => {
                 self.step_resume(true);
