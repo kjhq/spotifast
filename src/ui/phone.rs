@@ -2037,6 +2037,7 @@ mod tests {
     use super::*;
 
     /// Lyrics as if they had come back for the playing song.
+    #[cfg(feature = "demo")]
     fn lyrics_for_song(app: &mut App, lyrics: Loadable<Option<crate::lyrics::Lyrics>>) {
         app.lyrics_uri = app.now_playing().map(|now| now.uri);
         app.lyrics = lyrics;
@@ -2205,6 +2206,7 @@ mod tests {
         drag_lifting(app, ctx, from, by, by);
     }
 
+    #[cfg(feature = "demo")]
     /// A drag `by` that lifts at `lift`, moving there in the lifting frame.
     fn drag_lifting(
         app: &mut App,

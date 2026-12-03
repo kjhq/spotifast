@@ -13799,6 +13799,7 @@ mod tests {
 
     /// Every discography filter opens with releases in the phone's demo,
     /// which has no server to ask for one.
+    #[cfg(feature = "demo")]
     #[test]
     fn every_discography_filter_has_its_list() {
         let (_ctx, mut app) = accessible_app("discography-filters-filled");
