@@ -81,6 +81,15 @@ public class MainActivity extends GameActivity {
         });
     }
 
+    /** The font size the system settings ask for, 1 when unknown. */
+    public static float fontScale() {
+        MainActivity activity = current;
+        if (activity == null) {
+            return 1f;
+        }
+        return activity.getResources().getConfiguration().fontScale;
+    }
+
     /** Whether the on-screen keyboard is showing, as last laid out. */
     private static volatile boolean imeVisible;
 

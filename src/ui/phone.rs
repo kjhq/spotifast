@@ -1352,7 +1352,9 @@ fn song_row(app: &mut App, ui: &mut egui::Ui, now: &NowPlaying) {
     let palette = app.palette;
     let buttons = if now.is_episode { 0.0 } else { 48.0 };
     let width = ui.available_width();
-    let (row, _) = ui.allocate_exact_size(vec2(width, 58.0), Sense::hover());
+    // Two lines, taller with larger text.
+    let height = (58.0 * theme::text_scale()).round();
+    let (row, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
     let text = Rect::from_min_max(row.min, pos2(row.right() - buttons, row.bottom()));
     let mut text_ui = ui.new_child(
         UiBuilder::new()
@@ -3121,7 +3123,19 @@ mod tests {
     #[cfg(feature = "demo")]
     #[test]
     fn every_demo_screen_keeps_its_words_on_the_phone() {
-        const WIDTH: f32 = 412.0;
+        // A common phone, a narrow one, and the largest text Android's font
+        // size setting is followed to.
+        for (width, scale) in [(412.0, 1.0), (360.0, 1.0), (412.0, 1.3)] {
+            crate::theme::set_text_scale(scale);
+            words_stay_on(width);
+        }
+        crate::theme::set_text_scale(1.0);
+    }
+
+    #[cfg(feature = "demo")]
+    fn words_stay_on(width: f32) {
+        #[allow(non_snake_case)]
+        let WIDTH = width;
         let pages = [
             "home",
             "search",
@@ -3261,7 +3275,12 @@ mod tests {
             }
             let _ = std::fs::remove_dir_all(root);
         }
-        assert!(off.is_empty(), "words off the screen:\n{}", off.join("\n"));
+        assert!(
+            off.is_empty(),
+            "words off a {width}-wide screen with text at {}:\n{}",
+            crate::theme::text_scale(),
+            off.join("\n")
+        );
     }
 
     /// The Search box takes a tap anywhere in it, not only on the line of
@@ -3423,6 +3442,17 @@ mod tests {
     #[cfg(feature = "demo")]
     #[test]
     fn every_phone_button_is_a_fair_target() {
+        // At the drawn size and the largest text Android's setting is
+        // followed to.
+        for scale in [1.0, 1.3] {
+            crate::theme::set_text_scale(scale);
+            buttons_are_fair_targets(scale);
+        }
+        crate::theme::set_text_scale(1.0);
+    }
+
+    #[cfg(feature = "demo")]
+    fn buttons_are_fair_targets(scale: f32) {
         let (mut app, ctx, root) = demo_phone("phone-targets");
         ctx.enable_accesskit();
         let mut faults = Vec::new();
@@ -3583,7 +3613,11 @@ mod tests {
             }
         }
         app.set_phone_player(false);
-        assert!(faults.is_empty(), "{}", faults.join("\n"));
+        assert!(
+            faults.is_empty(),
+            "with text at {scale}:\n{}",
+            faults.join("\n")
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 

@@ -289,20 +289,45 @@ pub fn titlebar_inset(ctx: &egui::Context) -> f32 {
     }
 }
 
+thread_local! {
+    /// How much larger than drawn text is set, as Android's font size
+    /// setting asks. Per thread, as the UI is drawn on one.
+    static TEXT_SCALE: std::cell::Cell<f32> = const { std::cell::Cell::new(1.0) };
+}
+
+/// The smallest and largest text scale followed: past them, rows sized
+/// for a finger would cut their words.
+pub const TEXT_SCALE_RANGE: std::ops::RangeInclusive<f32> = 0.85..=1.3;
+
+/// Sets the text scale for text drawn on this thread from now on, kept to
+/// [`TEXT_SCALE_RANGE`]; returns whether it changed.
+pub fn set_text_scale(scale: f32) -> bool {
+    let scale = if scale.is_finite() {
+        scale.clamp(*TEXT_SCALE_RANGE.start(), *TEXT_SCALE_RANGE.end())
+    } else {
+        1.0
+    };
+    TEXT_SCALE.with(|cell| cell.replace(scale) != scale)
+}
+
+pub fn text_scale() -> f32 {
+    TEXT_SCALE.with(std::cell::Cell::get)
+}
+
 pub fn regular(size: f32) -> egui::FontId {
-    fastframe_fonts::Weight::Regular.font_id(size)
+    fastframe_fonts::Weight::Regular.font_id(size * text_scale())
 }
 
 pub fn medium(size: f32) -> egui::FontId {
-    fastframe_fonts::Weight::Medium.font_id(size)
+    fastframe_fonts::Weight::Medium.font_id(size * text_scale())
 }
 
 pub fn semibold(size: f32) -> egui::FontId {
-    fastframe_fonts::Weight::SemiBold.font_id(size)
+    fastframe_fonts::Weight::SemiBold.font_id(size * text_scale())
 }
 
 pub fn bold(size: f32) -> egui::FontId {
-    fastframe_fonts::Weight::Bold.font_id(size)
+    fastframe_fonts::Weight::Bold.font_id(size * text_scale())
 }
 
 /// How the desktop renders text, read once per process.
@@ -412,12 +437,13 @@ fn apply_to_style(style: &mut egui::Style, palette: &Palette) {
 
     use egui::FontFamily::{Monospace, Proportional};
     use egui::{FontId, TextStyle};
+    let scale = text_scale();
     style.text_styles = [
-        (TextStyle::Small, FontId::new(11.5, Proportional)),
-        (TextStyle::Body, FontId::new(14.0, Proportional)),
-        (TextStyle::Button, FontId::new(14.0, Proportional)),
-        (TextStyle::Heading, FontId::new(22.0, Proportional)),
-        (TextStyle::Monospace, FontId::new(13.0, Monospace)),
+        (TextStyle::Small, FontId::new(11.5 * scale, Proportional)),
+        (TextStyle::Body, FontId::new(14.0 * scale, Proportional)),
+        (TextStyle::Button, FontId::new(14.0 * scale, Proportional)),
+        (TextStyle::Heading, FontId::new(22.0 * scale, Proportional)),
+        (TextStyle::Monospace, FontId::new(13.0 * scale, Monospace)),
     ]
     .into();
     style.spacing.item_spacing = Vec2::new(8.0, 6.0);

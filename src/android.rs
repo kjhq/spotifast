@@ -93,6 +93,7 @@ fn run(android: AndroidApp) -> eframe::Result<()> {
                 reset: None,
                 touch_primed: false,
                 keyboard_seen: false,
+                font_read: None,
                 bar_colour: None,
             }))
         }),
@@ -211,6 +212,22 @@ fn paste_text() -> Option<String> {
     })
 }
 
+/// The font size Android's settings ask for, 1 when it cannot be read.
+fn font_scale() -> f32 {
+    use jni::{JavaVM, jni_sig, jni_str};
+    let result = JavaVM::singleton().and_then(|vm| {
+        vm.attach_current_thread(|env| -> jni::errors::Result<f32> {
+            let activity = env.load_class(jni_str!("dev.kjhq.spotifast.MainActivity"))?;
+            env.call_static_method(&activity, jni_str!("fontScale"), jni_sig!(() -> f32), &[])?
+                .f()
+        })
+    });
+    result.unwrap_or_else(|error| {
+        log::warn!("unable to read the font size: {error}");
+        1.0
+    })
+}
+
 /// Whether Android's on-screen keyboard is showing.
 fn keyboard_shown() -> bool {
     use jni::{JavaVM, jni_sig, jni_str};
@@ -271,11 +288,31 @@ struct Phone {
     /// Whether the keyboard has shown for the field being typed in, so its
     /// hiding (Back, or its own close key) can end the typing.
     keyboard_seen: bool,
+    /// When the system font size was last read; it changes in Settings
+    /// while the app keeps running.
+    font_read: Option<std::time::Instant>,
     /// The status bar's colour as last set.
     bar_colour: Option<egui::Color32>,
 }
 
 impl Phone {
+    /// Sets text as large as Android's font size setting asks, read every
+    /// couple of seconds, as Spotify's text follows it.
+    fn follow_font_size(&mut self, ctx: &egui::Context) {
+        let now = std::time::Instant::now();
+        if self
+            .font_read
+            .is_some_and(|at| now.duration_since(at) < std::time::Duration::from_secs(2))
+        {
+            return;
+        }
+        self.font_read = Some(now);
+        if crate::theme::set_text_scale(font_scale()) {
+            crate::theme::apply(ctx, &self.app.palette);
+            ctx.request_repaint();
+        }
+    }
+
     /// Ends typing once the keyboard that showed for a field is put away,
     /// as Spotify does, so the tab bar and mini player come back.
     fn follow_keyboard(&mut self, ctx: &egui::Context) {
@@ -379,6 +416,7 @@ impl eframe::App for Phone {
 
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
         crate::ui::touch::prime(raw_input, &mut self.touch_primed);
+        self.follow_font_size(ctx);
         self.follow_keyboard(ctx);
         self.read_keyboard(ctx, raw_input);
         let paste = ctx
