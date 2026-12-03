@@ -7811,7 +7811,8 @@ impl App {
     }
 
     fn refresh_devices(&mut self) {
-        if !self.is_connected() || self.devices_loading {
+        // Sample data has its devices and no server to ask for more.
+        if !self.is_connected() || self.devices_loading || self.offline {
             return;
         }
         self.devices_loading = true;

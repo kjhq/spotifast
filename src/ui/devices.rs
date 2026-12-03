@@ -627,6 +627,10 @@ pub fn popup(app: &mut App, ctx: &egui::Context) {
                                     gettext(locale, "Restricted").into_owned()
                                 } else if is_local {
                                     gettext(locale, "Play here").into_owned()
+                                } else if super::phone::enabled() {
+                                    // Spotify's phone app names how it
+                                    // reaches a device, not its kind.
+                                    gettext(locale, "Spotify Connect").into_owned()
                                 } else {
                                     device.kind.replace('_', " ")
                                 };

@@ -2822,14 +2822,16 @@ mod tests {
 
     /// The device list is a sheet across the foot of the screen over a
     /// dimmed page, as Spotify's is: this phone named as such, a tap to
-    /// connect, and no computer's audio output picker.
+    /// connect, speakers named "Spotify Connect", and no computer's audio
+    /// output picker.
     #[cfg(feature = "demo")]
     #[test]
     fn the_device_list_is_a_sheet_at_the_foot() {
         let (mut app, ctx, root) = demo_phone("phone-devices");
         app.local_ready = true;
         app.local_device_id = Some("local-demo".into());
-        app.show_devices = true;
+        app.apply(Action::ToggleDevicesPopup, &ctx);
+        assert!(app.show_devices);
         // The list is drawn with the app's other popups, after the page.
         let with_popup = |app: &mut App| {
             let mut output = ctx.run_ui(
@@ -2867,6 +2869,13 @@ mod tests {
             shown.contains_key("On your network, tap to connect"),
             "{shown:?}"
         );
+        // A speaker is named by how it is reached, as Spotify's sheet
+        // names it, not by the Web API's word for its kind.
+        assert!(shown.contains_key("Spotify Connect"), "{shown:?}");
+        assert!(!shown.contains_key("smartphone"), "{shown:?}");
+        // The demo has no server to ask for more devices; its sheet
+        // spun for ever.
+        assert!(!app.devices_loading);
         assert_ne!(
             status_bar_colour(&ctx),
             Some(app.palette.window),
