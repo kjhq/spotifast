@@ -51,7 +51,7 @@ thread_local! {
 }
 
 /// Makes this test thread lay out the phone's way.
-#[cfg(all(test, feature = "demo"))]
+#[cfg(test)]
 pub(crate) fn force_for_test(on: bool) {
     TEST_PHONE.with(|phone| phone.set(on));
 }

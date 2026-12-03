@@ -2970,12 +2970,12 @@ fn hertz(hz: f32) -> String {
 /// One vertical slider in the app's own style: the track filled from
 /// 0 dB, the handle in the middle when flat, a double-click to put it
 /// back there. Returns whether it moved.
-/// Whether a drag may set a slider's gain: always with a mouse; with a
-/// finger only once it has gone up or down, so a sideways swipe through
-/// the bands scrolls them and leaves every gain where it was.
+/// Whether a drag may set a slider's gain: always with a mouse, phone
+/// layout or not; with a finger only once it has gone up or down, so a
+/// sideways swipe through the bands scrolls them and leaves every gain
+/// where it was.
 fn slider_drag_allowed(ctx: &egui::Context) -> bool {
-    let finger = super::phone::enabled() || super::touch::finger(ctx);
-    !finger || super::touch::axis(ctx) == Some(super::touch::Axis::Vertical)
+    !super::touch::finger(ctx) || super::touch::axis(ctx) == Some(super::touch::Axis::Vertical)
 }
 
 fn eq_slider(
@@ -3091,72 +3091,100 @@ fn eq_curve(ui: &mut egui::Ui, palette: &Palette, settings: &crate::eq::EqSettin
 mod tests {
     use super::{RELEASE_NOTES_URL, RowText, row_matches, section_matches};
 
+    /// The gain an EQ slider at 0 dB ends at after a drag along `path`
+    /// (one leg after another), by a finger or by the mouse.
+    fn eq_gain_after(path: &[egui::Vec2], finger: bool) -> f32 {
+        use egui::{Pos2, Rect, pos2, vec2};
+        let ctx = egui::Context::default();
+        let mut gain = 0.0_f32;
+        let mut frame = |events: Vec<egui::Event>| {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 400.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    crate::ui::touch::follow(ui.ctx());
+                    let palette = crate::theme::Palette::dark();
+                    super::eq_slider(ui, &palette, "1k", &mut gain, true, 40.0);
+                },
+            )
+            .textures_delta
+            .clear();
+        };
+        let touch = |phase, pos| egui::Event::Touch {
+            device_id: egui::TouchDeviceId(1),
+            id: egui::TouchId(0),
+            phase,
+            pos,
+            force: None,
+        };
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        // Above the handle, which sits at 0 dB in the middle.
+        let from = pos2(20.0, 30.0);
+        frame(Vec::new());
+        let with_touch = |phase, pos, mut events: Vec<egui::Event>| {
+            if finger {
+                events.insert(0, touch(phase, pos));
+            }
+            events
+        };
+        frame(with_touch(
+            egui::TouchPhase::Start,
+            from,
+            vec![egui::Event::PointerMoved(from), button(from, true)],
+        ));
+        let (mut at, mut leg_start) = (from, from);
+        for leg in path {
+            for step in 1..=8 {
+                at = leg_start + *leg * step as f32 / 8.0;
+                frame(with_touch(
+                    egui::TouchPhase::Move,
+                    at,
+                    vec![egui::Event::PointerMoved(at)],
+                ));
+            }
+            leg_start = at;
+        }
+        let mut last = with_touch(egui::TouchPhase::End, at, vec![button(at, false)]);
+        if finger {
+            last.push(egui::Event::PointerGone);
+        }
+        frame(last);
+        gain
+    }
+
     /// A finger swiping sideways across an equalizer slider leaves its gain
     /// alone; the same finger dragging up sets it, as the mouse does.
     #[test]
     fn a_sideways_swipe_leaves_the_equalizer_alone() {
-        use egui::{Pos2, Rect, Vec2, pos2, vec2};
-        let gain_after = |by: Vec2| {
-            let ctx = egui::Context::default();
-            let mut gain = 0.0_f32;
-            let mut frame = |events: Vec<egui::Event>| {
-                ctx.run_ui(
-                    egui::RawInput {
-                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 400.0))),
-                        events,
-                        ..Default::default()
-                    },
-                    |ui| {
-                        crate::ui::touch::follow(ui.ctx());
-                        let palette = crate::theme::Palette::dark();
-                        super::eq_slider(ui, &palette, "1k", &mut gain, true, 40.0);
-                    },
-                )
-                .textures_delta
-                .clear();
-            };
-            let touch = |phase, pos| egui::Event::Touch {
-                device_id: egui::TouchDeviceId(1),
-                id: egui::TouchId(0),
-                phase,
-                pos,
-                force: None,
-            };
-            let button = |pos, pressed| egui::Event::PointerButton {
-                pos,
-                button: egui::PointerButton::Primary,
-                pressed,
-                modifiers: egui::Modifiers::NONE,
-            };
-            // Above the handle, which sits at 0 dB in the middle.
-            let from = pos2(20.0, 30.0);
-            frame(Vec::new());
-            frame(vec![
-                touch(egui::TouchPhase::Start, from),
-                egui::Event::PointerMoved(from),
-                button(from, true),
-            ]);
-            let mut at = from;
-            for step in 1..=8 {
-                at = from + by * step as f32 / 8.0;
-                frame(vec![
-                    touch(egui::TouchPhase::Move, at),
-                    egui::Event::PointerMoved(at),
-                ]);
-            }
-            frame(vec![
-                touch(egui::TouchPhase::End, at),
-                button(at, false),
-                egui::Event::PointerGone,
-            ]);
-            gain
-        };
+        use egui::vec2;
         assert_eq!(
-            gain_after(vec2(120.0, 0.0)),
+            eq_gain_after(&[vec2(120.0, 0.0)], true),
             0.0,
             "a swipe changed the gain"
         );
-        assert!(gain_after(vec2(0.0, -20.0)) > 0.0, "a drag up did not");
+        assert!(
+            eq_gain_after(&[vec2(0.0, -20.0)], true) > 0.0,
+            "a drag up did not"
+        );
+    }
+
+    /// A mouse drags a gain however it starts, also in the desktop's phone
+    /// layout, where only a finger's sideways swipe scrolls the bands.
+    #[test]
+    fn a_mouse_sets_the_equalizer_in_the_phone_layout() {
+        use egui::vec2;
+        crate::ui::phone::force_for_test(true);
+        let gain = eq_gain_after(&[vec2(30.0, 0.0), vec2(0.0, -20.0)], false);
+        crate::ui::phone::force_for_test(false);
+        assert!(gain > 0.0, "a mouse drag that started sideways set no gain");
     }
 
     /// macOS has a menu bar where Linux and Windows have a tray, and the
