@@ -307,6 +307,99 @@ const DEMO_LOCAL_FOUND: &str = "spotify:local:Demo+Artist:Home+Recordings:Kitche
 #[cfg(feature = "demo")]
 const DEMO_LOCAL_MISSING: &str = "spotify:local:Demo+Artist:Home+Recordings:Lost+Take:203";
 
+#[cfg(feature = "demo")]
+/// Fills every demo playlist, mix, album, artist and show with songs, so a
+/// tap anywhere on the Android demo opens a whole page rather than one that
+/// loads forever (the demo has no server to answer). Desktop tests keep the
+/// pages `populate` leaves unloaded, to check their loading states.
+pub fn fill_pages(app: &mut App) {
+    let tracks: Vec<Track> = (0..40).map(track).collect();
+    let songs = |seed: usize, count: usize| -> Vec<Track> {
+        (0..count)
+            .map(|index| tracks[(seed * 5 + index * 3) % tracks.len()].clone())
+            .collect()
+    };
+    let lists = (0..PLAYLISTS.len())
+        .map(playlist)
+        .chain((0..TOP_MIXES.len()).map(top_mix));
+    for (seed, list) in lists.enumerate() {
+        let count = 24 + seed % 3 * 8;
+        app.playlist_pages
+            .entry(list.id.clone())
+            .or_insert_with(|| {
+                let mut page_ = PlaylistPage {
+                    playlist: Loadable::Loaded(list),
+                    ..PlaylistPage::default()
+                };
+                page_.items.absorb(
+                    0,
+                    page(
+                        songs(seed, count)
+                            .into_iter()
+                            .map(|track| PlaylistItem {
+                                added_at: Some("2026-08-24T05:00:00Z".into()),
+                                is_local: false,
+                                added_by: None,
+                                item: Some(PlayableItem::Track(track)),
+                                track: None,
+                            })
+                            .collect(),
+                    ),
+                );
+                page_
+            });
+    }
+    for index in 0..ALBUMS.len() {
+        app.album_pages
+            .entry(format!("alb{index}"))
+            .or_insert_with(|| {
+                let mut page_ = AlbumPage {
+                    album: Loadable::Loaded(album(index)),
+                    ..AlbumPage::default()
+                };
+                page_.tracks.absorb(0, page(songs(index, 12)));
+                page_
+            });
+    }
+    for index in 0..ARTISTS.len() {
+        app.artist_pages
+            .entry(format!("art{index}"))
+            .or_insert_with(|| {
+                let mut page_ = ArtistPage {
+                    artist: Loadable::Loaded(artist(index)),
+                    top_tracks: Loadable::Loaded(songs(index, 10)),
+                    related: Loadable::Loaded(
+                        (1..8)
+                            .map(|step| artist((index + step) % ARTISTS.len()))
+                            .collect(),
+                    ),
+                    ..ArtistPage::default()
+                };
+                let mut albums = PagedList::default();
+                albums.absorb(0, page((0..ALBUMS.len()).map(album).collect()));
+                page_
+                    .albums
+                    .insert(DiscographyFilter::All.groups().to_string(), albums);
+                page_
+            });
+    }
+    for index in 0..4 {
+        app.show_pages
+            .entry(format!("sh{index}"))
+            .or_insert_with(|| {
+                let mut page_ = ShowPage {
+                    show: Loadable::Loaded(show(index)),
+                    ..ShowPage::default()
+                };
+                page_.episodes.absorb(
+                    0,
+                    page((0..15).map(|episode_| episode(episode_, index)).collect()),
+                );
+                page_
+            });
+    }
+}
+
 /// Makes the third and fifth rows of `playlist:pl1` local files.
 #[cfg(feature = "demo")]
 fn demo_local_rows(app: &mut App) {

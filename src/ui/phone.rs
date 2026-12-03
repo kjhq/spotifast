@@ -3733,6 +3733,42 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    /// A page opened again from elsewhere starts at its top, as Spotify's
+    /// do, while Back returns to where it was left.
+    #[cfg(feature = "demo")]
+    #[test]
+    fn a_page_opened_again_starts_at_its_top() {
+        let (mut app, ctx, root) = demo_phone("phone-fresh-top");
+        let settle = |app: &mut App| {
+            for _ in 0..40 {
+                frame(app, &ctx, Vec::new());
+            }
+        };
+        let offset = |app: &App| app.page_scroll.as_ref().map(|at| at.1).unwrap_or(0.0);
+        app.open(Page::Playlist("pl1".into()));
+        settle(&mut app);
+        drag(&mut app, &ctx, egui::pos2(180.0, 520.0), vec2(0.0, -360.0));
+        settle(&mut app);
+        let left_at = offset(&app);
+        assert!(left_at > 100.0, "the drag did not scroll: {left_at}");
+        app.open(Page::Album("alb0".into()));
+        settle(&mut app);
+        app.apply(Action::Back, &ctx);
+        settle(&mut app);
+        // A fling may still be coasting, so only "not at the top" is sure.
+        assert!(
+            offset(&app) > 100.0,
+            "Back lost the place: {} vs {left_at}",
+            offset(&app)
+        );
+        app.open(Page::Home);
+        settle(&mut app);
+        app.open(Page::Playlist("pl1".into()));
+        settle(&mut app);
+        assert_eq!(offset(&app), 0.0, "the page opened where it was left");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     /// A swipe to the right on a song queues it, as in Spotify's app; a
     /// swipe left, a short one or a scroll does not.
     #[cfg(feature = "demo")]

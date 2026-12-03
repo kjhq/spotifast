@@ -71,6 +71,7 @@ fn run(android: AndroidApp) -> eframe::Result<()> {
     #[cfg(feature = "demo")]
     if demo {
         crate::demo::populate(&mut app);
+        crate::demo::fill_pages(&mut app);
     }
     let keyboard = android.clone();
     let native = eframe::NativeOptions {
@@ -364,6 +365,13 @@ impl Phone {
 impl eframe::App for Phone {
     fn persist_egui_memory(&self) -> bool {
         false
+    }
+
+    /// Opaque, unlike eframe's see-through default: Android blends a
+    /// surface's alpha with what lies under the app, which lifted every
+    /// colour about 12% toward white.
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        [0.0, 0.0, 0.0, 1.0]
     }
 
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {

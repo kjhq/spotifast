@@ -172,6 +172,24 @@ class Crawl:
         self.settle()
         return self.shot(f"{name}-top")
 
+    def check_colours(self, name: str, x_tab: float) -> None:
+        """The page's commonest colour is the dark theme's #121212, as the
+        status bar (set by Java, not drawn by egui) shows it. A see-through
+        surface once lifted every colour about 12% toward white."""
+        shot = self.tab(name, x_tab).convert("RGB")
+        w, h = shot.size
+        page = shot.crop((0, int(h * CONTENT_TOP), w, int(h * CONTENT_BOTTOM)))
+        _, commonest = max(page.resize((w // 4, page.height // 4)).getcolors(1 << 20))
+        status = shot.getpixel((w // 3, max(4, int(h * 0.02))))
+        off = max(abs(a - b) for a, b in zip(commonest, status))
+        if off > 6:
+            self.flags.append(
+                f"**{name}**: the page's commonest colour is {commonest} but the status bar is "
+                f"{status}; egui's colours are not reaching the screen as drawn."
+            )
+        else:
+            self.notes.append(f"{name}: page colour {commonest} matches the status bar.")
+
     def check_vertical(self, name: str, x_tab: float) -> None:
         for x in (0.15, 0.5, 0.85):
             before = self.tab(name, x_tab)
@@ -341,7 +359,9 @@ def main() -> int:
     parser.add_argument("--out", type=Path, default=Path.home() / ".cache/spotifast-dev/crawl")
     parser.add_argument("--allow-device", action="store_true", help="crawl a real phone too")
     parser.add_argument(
-        "--checks", default="vertical,sideways,taps", help="comma list: vertical,sideways,taps"
+        "--checks",
+        default="colours,vertical,sideways,taps",
+        help="comma list: colours,vertical,sideways,taps"
     )
     parser.add_argument("--tabs", default=",".join(TABS), help="comma list of " + ",".join(TABS))
     parser.add_argument("--monkey", type=int, default=0, help="random events after the checks")
@@ -365,6 +385,8 @@ def main() -> int:
     checks = args.checks.split(",")
     for name in args.tabs.split(","):
         x = TABS[name]
+        if "colours" in checks:
+            crawl.check_colours(name, x)
         if "vertical" in checks:
             crawl.check_vertical(name, x)
         if "sideways" in checks:

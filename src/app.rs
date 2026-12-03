@@ -10526,6 +10526,12 @@ impl App {
         }
         self.history_index = self.history.len() - 1;
         self.show_devices = false;
+        // A page opened afresh starts at its top, as Spotify's do, though
+        // egui remembers where it was last left; Back still returns to the
+        // place. The tabs' own pages keep their place.
+        if !matches!(page, Page::Home | Page::Search | Page::Library) {
+            self.restore_scroll = Some((page.encode(), 0.0));
+        }
         self.ensure_loaded(page.clone());
         self.retain_table_rows(&page);
         self.evict_stale_pages();
