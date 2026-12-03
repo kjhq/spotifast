@@ -90,8 +90,13 @@ class FakeDevice(crawl.Crawl):
         self.media = ""
         self.sent = []
         self.adb_sent = []
+        # The window in front, and System UI's disable flags.
+        self.front = f"{crawl.PACKAGE}/.MainActivity"
+        self.statusbar = "  mDisabled1=0x0 mDisabled2=0x0"
         # Runs when the app is opened, as a launch changes the device.
         self.on_open = lambda: None
+        # Runs after each agent-device command, as the device answers it.
+        self.on_ad = lambda args: None
 
     def adb(self, *args, timeout=60):
         self.adb_sent.append(args)
@@ -101,6 +106,12 @@ class FakeDevice(crawl.Crawl):
             return f"{self.pid}\n"
         if args[:3] == ("shell", "dumpsys", "media_session"):
             return self.media
+        if args[:3] == ("shell", "dumpsys", "window"):
+            return f"  mCurrentFocus=Window{{1 u0 {self.front}}}"
+        if args[:3] == ("shell", "dumpsys", "statusbar"):
+            return self.statusbar
+        if args[:1] == ("shell",) and len(args) == 2 and "echo rc=$?" in args[1]:
+            return "rc=0\n"
         return ""
 
     def ad(self, *args, check=True):
@@ -109,6 +120,7 @@ class FakeDevice(crawl.Crawl):
         if args[:1] == ("open",):
             self.on_open()
         self.sent.append(args)
+        self.on_ad(args)
         return ""
 
 
@@ -182,19 +194,42 @@ class DemoLaunchTest(unittest.TestCase):
         monkeys = [args for args in device.adb_sent if "monkey" in args]
         self.assertEqual(monkeys, [], "the monkey ran on the new process")
         # The shade, Home and Recents are back on all the same.
-        self.assertIn(("shell", "cmd", "statusbar", "send-disable-flag", "none"), device.adb_sent)
+        self.assertTrue(any("send-disable-flag none" in " ".join(args) for args in device.adb_sent))
+        self.assertEqual(device.flags, [])
 
-    def test_with_the_app_gone_inputs_stop_and_pictures_go_on(self):
+    def demo_device(self):
         device = FakeDevice([], pid="123")
         device.skip_old_log()
         device.lines.append(logged("123", DEMO))
         device.ensure_demo()
+        return device
+
+    def test_with_the_app_gone_nothing_is_sent_or_kept(self):
+        device = self.demo_device()
         device.pid = ""
-        # A picture of what the crash left shows no session.
-        device.ad("screenshot", "crash.png")
+        # A picture would keep whatever the crash left in front.
+        with self.assertRaises(crawl.LeftApp):
+            device.ad("screenshot", "crash.png")
         with self.assertRaises(SystemExit):
             device.ad("press", "10", "10")
-        self.assertEqual(device.sent, [("screenshot", "crash.png")])
+        self.assertEqual(device.sent, [])
+
+    def test_another_window_in_front_gets_no_input_and_no_picture(self):
+        device = self.demo_device()
+        device.front = "com.android.chrome/.Main"
+        for args in (("press", "10", "10"), ("screenshot", "x.png"), ("gesture", "pan")):
+            with self.assertRaises(crawl.LeftApp):
+                device.ad(*args)
+        with self.assertRaises(crawl.LeftApp):
+            device.guard("key")
+        self.assertEqual(device.sent, [])
+
+    def test_bars_left_disabled_are_reported(self):
+        device = self.demo_device()
+        device.statusbar = "  mDisabled1=0x3200000 mDisabled2=0x0"
+        device.restore_system_bars()
+        self.assertEqual(len(device.flags), 1, device.flags)
+        self.assertIn("send-disable-flag none", device.flags[0])
 
     def test_a_crawl_stopped_early_still_reports_the_crash_before_it(self):
         with tempfile.TemporaryDirectory() as out:
@@ -256,6 +291,32 @@ class OtherPlayersTest(unittest.TestCase):
         device.check_background()
         self.assertEqual(device.sent, [], "it pressed something")
         self.assertTrue(any("other players" in note for note in device.notes), device.notes)
+
+    def test_a_player_that_turns_up_later_is_not_pressed(self):
+        device = FakeDevice([], pid="123")
+        device.skip_old_log()
+        device.lines.append(logged("123", DEMO))
+        crawl_demo_marked, crawl.demo_marked = crawl.demo_marked, lambda serial: True
+        sleep, crawl.time.sleep = crawl.time.sleep, lambda seconds: None
+        try:
+            device.ensure_demo()
+            device.media = "\n".join(
+                [f"    package={crawl.PACKAGE}", "      state=PlaybackState {state=PLAYING(3), position=0}"]
+            )
+
+            def podcast_starts(args):
+                if args[:1] == ("home",):
+                    device.media += "\n    package=com.example.podcasts\n      state=PlaybackState {state=PLAYING(3)}"
+
+            device.on_ad = podcast_starts
+            device.check_background()
+        finally:
+            crawl.demo_marked = crawl_demo_marked
+            crawl.time.sleep = sleep
+        presses = [args for args in device.sent if args[:1] in (("press",), ("snapshot",))]
+        self.assertEqual(presses, [], "it pressed a button in the shade")
+        self.assertTrue(any("com.example.podcasts" in note for note in device.notes), device.notes)
+        self.assertFalse(device.in_shade)
 
 
 class PlaybackStateTest(unittest.TestCase):

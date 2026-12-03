@@ -56,9 +56,14 @@ GUARDED = {
     "press", "click", "fill", "type", "longpress", "swipe", "scroll", "gesture", "back", "home",
     "screenshot", "snapshot",
 }
-# Captures: harmless while no process of the app runs (after a crash, say),
-# as no session can be in the picture.
 CAPTURES = {"screenshot", "snapshot"}
+# The window that holds the open notification shade.
+SHADE = "NotificationShade"
+
+
+class LeftApp(Exception):
+    """The app is not the window in front, so an input or a picture would
+    reach something else; the step that caused it can flag it and relaunch."""
 
 
 # PlaybackState's numbers, which older Android images print alone.
@@ -122,21 +127,30 @@ class Crawl:
     log_pending: list[str] = field(default_factory=list)
     # The app's process that last proved it runs on demo data.
     app_pid: str = ""
+    # While true, input and pictures go to the open notification shade
+    # instead of the app (the hidden-app check).
+    in_shade: bool = False
 
     # Device ---------------------------------------------------------------
 
     def guard(self, op: str = "") -> None:
         """Before an input or a capture: a new process of the app must prove
         demo data first, so nothing is sent to or saved from a signed-in
-        session that replaced the demo one. An input while no process runs
-        waits for one that proves it, or stops the crawl, so it cannot land
-        on whatever is under the app."""
+        session that replaced the demo one; and the app (or, in the
+        hidden-app check, the shade) must be the window in front, so nothing
+        lands on or is kept from another app. With no process running, a
+        picture raises `LeftApp` and an input waits for a process that
+        proves demo data, or stops the crawl."""
         if self.live or not self.app_pid:
             return
         pid = self.adb("shell", "pidof", PACKAGE).strip()
-        if pid == self.app_pid or not pid and op in CAPTURES:
-            return
-        self.ensure_demo()
+        if not pid and op in CAPTURES:
+            raise LeftApp("the app is not running")
+        if pid != self.app_pid:
+            self.ensure_demo()
+        focus = self.focus()
+        if (SHADE if self.in_shade else PACKAGE) not in focus:
+            raise LeftApp(f"{focus or 'no window'} is in front")
 
     def ad(self, *args: str, check: bool = True) -> str:
         if args and args[0] in GUARDED:
@@ -256,11 +270,15 @@ class Crawl:
             self.flags.append(f"**{step}**: crash in the log:\n\n```\n" + "\n".join(bad[-8:]) + "\n```")
         return bool(bad)
 
-    def shade_open(self) -> bool:
-        focus = next(
+    def focus(self) -> str:
+        """The window in front, as `dumpsys window` names it."""
+        line = next(
             (line for line in self.adb("shell", "dumpsys", "window").splitlines() if "mCurrentFocus=" in line), ""
         )
-        return "NotificationShade" in focus
+        return line.split("mCurrentFocus=", 1)[-1].strip()
+
+    def shade_open(self) -> bool:
+        return SHADE in self.focus()
 
     def preflight(self) -> str | None:
         """An emulator's System UI can get stuck so that any pull-down, even
@@ -289,8 +307,14 @@ class Crawl:
         return media_sessions(self.adb("shell", "dumpsys", "media_session")).get(PACKAGE, ("", ""))
 
     def shade_button(self, identifier: str) -> bool:
-        """Presses a button in the open notification shade by its id."""
+        """Presses a button in the open notification shade by its id. The
+        shade's buttons do not say whose they are, so another player that
+        has turned up since the check before stops it."""
         import json
+
+        others = self.other_players()
+        if others:
+            raise LeftApp(f"another player has controls in the shade: {', '.join(others)}")
 
         snapshot = json.loads(self.ad("snapshot", "-i", "--json", check=False) or "{}")
         nodes = snapshot.get("data", {}).get("nodes", [])
@@ -330,11 +354,12 @@ class Crawl:
             self.settle(2)
             self.adb("shell", "cmd", "statusbar", "expand-notifications")
             self.settle(1.5)
+            self.in_shade = True
             if not self.shade_button("com.android.systemui:id/actionNext"):
                 self.flags.append(f"**{name}**: no player in the notification shade.")
                 return
+            # No picture here: the open shade shows other apps' notifications.
             self.settle(2.5)
-            self.shot("hidden-next")
             after = self.session()
             if after[1] == song:
                 self.flags.append(
@@ -355,7 +380,10 @@ class Crawl:
             # Leave it playing, as the other checks found it.
             self.shade_button("com.android.systemui:id/actionPlayPause")
             self.settle(1.5)
+        except LeftApp as left:
+            self.notes.append(f"{name}: stopped, {left}.")
         finally:
+            self.in_shade = False
             self.adb("shell", "cmd", "statusbar", "collapse")
             self.ad("open", PACKAGE)
             self.settle(2)
@@ -399,6 +427,7 @@ class Crawl:
         page is looked at again after one."""
         self.colour_matches(name, self.tab(name, x_tab))
         # A key (keyboard, remote, D-pad) takes the phone out of touch mode.
+        self.guard("key")
         self.adb("shell", "input", "keyevent", "KEYCODE_DPAD_DOWN")
         self.settle(0.8)
         self.colour_matches(f"{name} after a key press", self.shot(f"{name}-after-key"))
@@ -468,43 +497,49 @@ class Crawl:
     def check_taps(self, name: str, x_tab: float) -> None:
         for y in (0.2, 0.35, 0.5, 0.65):
             for x in (0.25, 0.75):
-                start = self.tab(name, x_tab)
-                self.tap(x, y)
-                self.settle()
-                opened = self.shot(f"{name}-tap-{int(x * 100)}-{int(y * 100)}")
-                answered = self.changed(start, opened, 0.0, 1.0)
-                if not self.healthy(f"{name} tap ({x:.0%}, {y:.0%})"):
+                try:
+                    self.check_tap(name, x_tab, x, y)
+                except LeftApp as left:
+                    # A crash flags itself; anything else that took the
+                    # screen is flagged here.
+                    if self.healthy(f"{name} tap ({x:.0%}, {y:.0%})"):
+                        self.flags.append(f"**{name}**: after a tap at ({x:.0%}, {y:.0%}), {left}.")
                     self.relaunch()
-                    continue
-                if answered < 0.02:
-                    self.notes.append(f"{name}: tap at ({x:.0%}, {y:.0%}) changed nothing.")
-                    continue
-                # A tap opened something: back must return to the tab.
-                self.back()
-                self.settle()
-                returned = self.shot(f"{name}-tap-{int(x * 100)}-{int(y * 100)}-back")
-                if not self.healthy(f"{name} back"):
-                    self.relaunch()
-                    continue
-                left = self.changed(start, returned, CONTENT_TOP, CONTENT_BOTTOM)
-                # Back from whatever the tap opened must not change the tab:
-                # its highlight moving means back went a page too far.
-                tabs = self.changed(start, returned, TAB_Y - 0.02, TAB_Y + 0.03)
-                if PACKAGE not in self.adb("shell", "dumpsys", "window", "displays").split("mCurrentFocus")[-1][:200]:
-                    self.flags.append(
-                        f"**{name}**: back after a tap at ({x:.0%}, {y:.0%}) left the app."
-                    )
-                    self.relaunch()
-                elif tabs > 0.005:
-                    self.flags.append(
-                        f"**{name}**: back after a tap at ({x:.0%}, {y:.0%}) landed on another tab "
-                        f"({tabs:.1%} of the tab bar changed): back went past what the tap opened."
-                    )
-                elif left > 0.3:
-                    self.notes.append(
-                        f"{name}: back after a tap at ({x:.0%}, {y:.0%}) did not return to the tab "
-                        f"({left:.0%} differs); may be a sheet or a scrolled page."
-                    )
+
+    def check_tap(self, name: str, x_tab: float, x: float, y: float) -> None:
+        start = self.tab(name, x_tab)
+        self.tap(x, y)
+        self.settle()
+        opened = self.shot(f"{name}-tap-{int(x * 100)}-{int(y * 100)}")
+        answered = self.changed(start, opened, 0.0, 1.0)
+        if not self.healthy(f"{name} tap ({x:.0%}, {y:.0%})"):
+            self.relaunch()
+            return
+        if answered < 0.02:
+            self.notes.append(f"{name}: tap at ({x:.0%}, {y:.0%}) changed nothing.")
+            return
+        # A tap opened something: back must return to the tab. A back that
+        # leaves the app is caught by the next picture's guard.
+        self.back()
+        self.settle()
+        returned = self.shot(f"{name}-tap-{int(x * 100)}-{int(y * 100)}-back")
+        if not self.healthy(f"{name} back"):
+            self.relaunch()
+            return
+        left = self.changed(start, returned, CONTENT_TOP, CONTENT_BOTTOM)
+        # Back from whatever the tap opened must not change the tab:
+        # its highlight moving means back went a page too far.
+        tabs = self.changed(start, returned, TAB_Y - 0.02, TAB_Y + 0.03)
+        if tabs > 0.005:
+            self.flags.append(
+                f"**{name}**: back after a tap at ({x:.0%}, {y:.0%}) landed on another tab "
+                f"({tabs:.1%} of the tab bar changed): back went past what the tap opened."
+            )
+        elif left > 0.3:
+            self.notes.append(
+                f"{name}: back after a tap at ({x:.0%}, {y:.0%}) did not return to the tab "
+                f"({left:.0%} differs); may be a sheet or a scrolled page."
+            )
 
     def monkey(self, events: int, seed: int) -> None:
         """Android's monkey: random taps and swipes on this app only, no
@@ -550,15 +585,32 @@ class Crawl:
         that fails, the report says how to do it by hand."""
         for _ in range(3):
             try:
-                self.adb("shell", "cmd", "statusbar", "send-disable-flag", "none", timeout=20)
+                # adb drops the device command's exit status; echo it.
+                done = self.adb(
+                    "shell", "cmd statusbar send-disable-flag none; echo rc=$?", timeout=20
+                )
                 self.adb("shell", "cmd", "statusbar", "collapse", timeout=20)
-                return
+                if "rc=0" in done and not self.bars_disabled():
+                    return
             except subprocess.TimeoutExpired:
-                time.sleep(2)
+                pass
+            time.sleep(2)
         self.flags.append(
             f"**cleanup**: could not turn the shade, Home and Recents back on; run "
             f"`adb -s {self.serial} shell cmd statusbar send-disable-flag none`"
         )
+
+    def bars_disabled(self) -> bool:
+        """Whether System UI still holds a disable flag, from the
+        `mDisabled1=0x...` lines of `dumpsys statusbar` (an image that prints
+        none reads as not disabled)."""
+        for line in self.adb("shell", "dumpsys", "statusbar", timeout=20).splitlines():
+            for field in line.split():
+                if field.startswith(("mDisabled1=", "mDisabled2=")):
+                    value = field.split("=", 1)[1]
+                    if value not in ("0", "0x0", "0x00000000"):
+                        return True
+        return False
 
     # Report ------------------------------------------------------------------
 
