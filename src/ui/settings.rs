@@ -983,57 +983,100 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     }
                 },
             );
-            filtered_row(ui, &palette, &needle, &playback, &playback_rows[3], |ui| {
-                if widgets::switch(
-                    ui,
-                    &palette,
-                    &normalize_volume,
-                    &mut app.settings.normalisation,
-                )
-                .changed()
-                {
-                    changed = true;
-                    playback_dirty = true;
-                }
-            });
-            filtered_row(ui, &palette, &needle, &playback, &playback_rows[4], |ui| {
-                if widgets::switch(ui, &palette, &autoplay, &mut app.settings.autoplay).changed() {
-                    changed = true;
-                    playback_dirty = true;
-                }
-            });
-            filtered_row(ui, &palette, &needle, &playback, &playback_rows[5], |ui| {
-                if widgets::switch(ui, &palette, &gapless, &mut app.settings.gapless).changed() {
-                    changed = true;
-                    playback_dirty = true;
-                }
-            });
-            filtered_row(ui, &palette, &needle, &playback, &playback_rows[6], |ui| {
-                if widgets::switch(
-                    ui,
-                    &palette,
-                    &keep_playing,
-                    &mut app.settings.keep_playing_in_background,
-                )
-                .changed()
-                {
-                    changed = true;
-                }
-            });
+            filtered_row_sized(
+                ui,
+                &palette,
+                &needle,
+                &playback,
+                &playback_rows[3],
+                widgets::SWITCH_WIDTH,
+                |ui| {
+                    if widgets::switch(
+                        ui,
+                        &palette,
+                        &normalize_volume,
+                        &mut app.settings.normalisation,
+                    )
+                    .changed()
+                    {
+                        changed = true;
+                        playback_dirty = true;
+                    }
+                },
+            );
+            filtered_row_sized(
+                ui,
+                &palette,
+                &needle,
+                &playback,
+                &playback_rows[4],
+                widgets::SWITCH_WIDTH,
+                |ui| {
+                    if widgets::switch(ui, &palette, &autoplay, &mut app.settings.autoplay)
+                        .changed()
+                    {
+                        changed = true;
+                        playback_dirty = true;
+                    }
+                },
+            );
+            filtered_row_sized(
+                ui,
+                &palette,
+                &needle,
+                &playback,
+                &playback_rows[5],
+                widgets::SWITCH_WIDTH,
+                |ui| {
+                    if widgets::switch(ui, &palette, &gapless, &mut app.settings.gapless).changed()
+                    {
+                        changed = true;
+                        playback_dirty = true;
+                    }
+                },
+            );
+            filtered_row_sized(
+                ui,
+                &palette,
+                &needle,
+                &playback,
+                &playback_rows[6],
+                widgets::SWITCH_WIDTH,
+                |ui| {
+                    if widgets::switch(
+                        ui,
+                        &palette,
+                        &keep_playing,
+                        &mut app.settings.keep_playing_in_background,
+                    )
+                    .changed()
+                    {
+                        changed = true;
+                    }
+                },
+            );
             // Applied by the app's next pass (App::sync_dock_icon).
             #[cfg(target_os = "macos")]
-            filtered_row(ui, &palette, &needle, &playback, &playback_rows[13], |ui| {
-                if widgets::switch(
-                    ui,
-                    &palette,
-                    &show_in_dock,
-                    &mut app.settings.mac_show_in_dock,
-                )
-                .changed()
-                {
-                    changed = true;
-                }
-            });
+            filtered_row_sized(
+                ui,
+                &palette,
+                &needle,
+                &playback,
+                &playback_rows[13],
+                widgets::SWITCH_WIDTH,
+                |ui| {
+                    if widgets::switch(
+                        ui,
+                        &palette,
+                        &show_in_dock,
+                        &mut app.settings.mac_show_in_dock,
+                    )
+                    .changed()
+                    {
+                        changed = true;
+                    }
+                },
+            );
             {
                 use crate::settings::TrayIcon;
                 let choices = [
@@ -1101,18 +1144,26 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 );
             }
             #[cfg(target_os = "macos")]
-            filtered_row(ui, &palette, &needle, &playback, &playback_rows[11], |ui| {
-                if widgets::switch(
-                    ui,
-                    &palette,
-                    &gettext(locale, "MacBook notch widget"),
-                    &mut app.settings.mac_notch_widget,
-                )
-                .changed()
-                {
-                    changed = true;
-                }
-            });
+            filtered_row_sized(
+                ui,
+                &palette,
+                &needle,
+                &playback,
+                &playback_rows[11],
+                widgets::SWITCH_WIDTH,
+                |ui| {
+                    if widgets::switch(
+                        ui,
+                        &palette,
+                        &gettext(locale, "MacBook notch widget"),
+                        &mut app.settings.mac_notch_widget,
+                    )
+                    .changed()
+                    {
+                        changed = true;
+                    }
+                },
+            );
             #[cfg(windows)]
             filtered_row(ui, &palette, &needle, &playback, &playback_rows[7], |ui| {
                 ui.horizontal(|ui| {
@@ -1236,8 +1287,11 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let sidebar_compact = gettext(locale, "Compact library sidebar");
     let tracklist_compact = gettext(locale, "Compact track list");
     let middle_click = gettext(locale, "Middle-click autoscroll");
+    // A phone has no middle button.
+    let show_autoscroll = cfg!(target_os = "linux") && !super::phone::enabled();
     let custom_titlebar = gettext(locale, "Custom title bar");
-    let show_custom_titlebar = cfg!(target_os = "linux") || app.windows_controls_visible();
+    let show_custom_titlebar =
+        !super::phone::enabled() && (cfg!(target_os = "linux") || app.windows_controls_visible());
     let player_bar_vis = gettext(locale, "Player bar visualizer");
     let player_bar_vis_click = gettext(locale, "Click player bar to change visualizer");
     // Follow system's own light and dark palettes. Omarchy's palette already
@@ -1343,7 +1397,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 "Middle-click a list, then move the pointer to scroll it. Off by default, because a middle click usually pastes on Linux.",
             ),
         )
-        .when(cfg!(target_os = "linux")),
+        .when(show_autoscroll),
         RowText::new(
             custom_titlebar.clone(),
             gettext(
@@ -1488,12 +1542,13 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     pair_picker(app, ui, base, &row.title);
                 });
             }
-            filtered_row(
+            filtered_row_sized(
                 ui,
                 &palette,
                 &needle,
                 &appearance,
                 &appearance_rows[1],
+                widgets::SWITCH_WIDTH,
                 |ui| {
                     if widgets::switch(
                         ui,
@@ -1562,12 +1617,13 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     },
                 );
             }
-            filtered_row(
+            filtered_row_sized(
                 ui,
                 &palette,
                 &needle,
                 &appearance,
                 &appearance_rows[8],
+                widgets::SWITCH_WIDTH,
                 |ui| {
                     if widgets::switch(
                         ui,
@@ -1600,12 +1656,13 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     }
                 },
             );
-            filtered_row(
+            filtered_row_sized(
                 ui,
                 &palette,
                 &needle,
                 &appearance,
                 &appearance_rows[2],
+                widgets::SWITCH_WIDTH,
                 |ui| {
                     if widgets::switch(
                         ui,
@@ -1619,12 +1676,13 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     }
                 },
             );
-            filtered_row(
+            filtered_row_sized(
                 ui,
                 &palette,
                 &needle,
                 &appearance,
                 &appearance_rows[3],
+                widgets::SWITCH_WIDTH,
                 |ui| {
                     if widgets::switch(
                         ui,
@@ -1668,13 +1726,14 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     });
                 },
             );
-            if cfg!(target_os = "linux") {
-                filtered_row(
+            if show_autoscroll {
+                filtered_row_sized(
                     ui,
                     &palette,
                     &needle,
                     &appearance,
                     &appearance_rows[5],
+                    widgets::SWITCH_WIDTH,
                     |ui| {
                         if widgets::switch(
                             ui,
@@ -2287,10 +2346,17 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let equalizer_rows = [
         RowText::new(
             equalizer.clone(),
-            gettext(
-                locale,
-                "A ten-band equalizer for playback on this computer. It does not affect other devices.",
-            ),
+            if desktop {
+                gettext(
+                    locale,
+                    "A ten-band equalizer for playback on this computer. It does not affect other devices.",
+                )
+            } else {
+                gettext(
+                    locale,
+                    "A ten-band equalizer for playback on this phone. It does not affect other devices.",
+                )
+            },
         ),
         RowText::new(
             format!(
@@ -2321,12 +2387,13 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     if audio_processing && section_matches(&needle, &equalizer, &equalizer_rows) {
         any_visible = true;
         section(ui, &palette, &equalizer, |ui| {
-            filtered_row(
+            filtered_row_sized(
                 ui,
                 &palette,
                 &needle,
                 &equalizer,
                 &equalizer_rows[0],
+                widgets::SWITCH_WIDTH,
                 |ui| {
                     let mut on = app.settings.eq_on;
                     if widgets::switch(ui, &palette, &equalizer, &mut on).changed() {
@@ -2406,30 +2473,38 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     }
 
     let storage = gettext(locale, "Storage");
+    // A phone's app folders mean nothing to its owner, who cannot open
+    // them, so the phone says where in words.
+    let stored_in = |folder: std::path::PathBuf| {
+        if desktop {
+            // Translators: {folder} is the path of a cache folder.
+            gettext(locale, "Stored in {folder}").replace("{folder}", &folder.display().to_string())
+        } else {
+            gettext(locale, "Stored on this phone.").into_owned()
+        }
+    };
     let mut storage_rows = [
         RowText::new(
             gettext(locale, "Artwork cache"),
-            // Translators: {folder} is the path of a cache folder.
-            gettext(locale, "Stored in {folder}")
-                .replace("{folder}", &app.dirs.art_cache_dir().display().to_string()),
+            stored_in(app.dirs.art_cache_dir()),
         ),
-        RowText::new(
-            audio_cache.clone(),
-            // Translators: {folder} is the path of a cache folder.
-            gettext(locale, "Stored in {folder}").replace(
-                "{folder}",
-                &app.dirs.audio_cache_dir().display().to_string(),
-            ),
-        )
-        .when(built_in),
+        RowText::new(audio_cache.clone(), stored_in(app.dirs.audio_cache_dir())).when(built_in),
         RowText::new(
             gettext(locale, "Play history"),
-            gettext(
-                locale,
-                // Translators: {file} is the path of the play history file.
-                "Tracks played here are stored in {file}. This file is never uploaded.",
-            )
-            .replace("{file}", &app.dirs.history_file().display().to_string()),
+            if desktop {
+                gettext(
+                    locale,
+                    // Translators: {file} is the path of the play history file.
+                    "Tracks played here are stored in {file}. This file is never uploaded.",
+                )
+                .replace("{file}", &app.dirs.history_file().display().to_string())
+            } else {
+                gettext(
+                    locale,
+                    "Songs played here are kept on this phone and never uploaded.",
+                )
+                .into_owned()
+            },
         ),
         RowText::new(
             gettext(locale, "Sign-in"),
@@ -2520,30 +2595,46 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     if desktop && section_matches(&needle, &updates, &update_rows) {
         any_visible = true;
         section(ui, &palette, &updates, |ui| {
-            filtered_row(ui, &palette, &needle, &updates, &update_rows[0], |ui| {
-                if widgets::switch(
-                    ui,
-                    &palette,
-                    &update_checks,
-                    &mut app.settings.check_for_updates,
-                )
-                .changed()
-                {
-                    changed = true;
-                }
-            });
-            filtered_row(ui, &palette, &needle, &updates, &update_rows[1], |ui| {
-                if widgets::switch(
-                    ui,
-                    &palette,
-                    &update_automatically_label,
-                    &mut app.settings.update_automatically,
-                )
-                .changed()
-                {
-                    changed = true;
-                }
-            });
+            filtered_row_sized(
+                ui,
+                &palette,
+                &needle,
+                &updates,
+                &update_rows[0],
+                widgets::SWITCH_WIDTH,
+                |ui| {
+                    if widgets::switch(
+                        ui,
+                        &palette,
+                        &update_checks,
+                        &mut app.settings.check_for_updates,
+                    )
+                    .changed()
+                    {
+                        changed = true;
+                    }
+                },
+            );
+            filtered_row_sized(
+                ui,
+                &palette,
+                &needle,
+                &updates,
+                &update_rows[1],
+                widgets::SWITCH_WIDTH,
+                |ui| {
+                    if widgets::switch(
+                        ui,
+                        &palette,
+                        &update_automatically_label,
+                        &mut app.settings.update_automatically,
+                    )
+                    .changed()
+                    {
+                        changed = true;
+                    }
+                },
+            );
         });
     }
 

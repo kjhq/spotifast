@@ -4437,8 +4437,11 @@ pub fn search_field_sized(
 }
 
 /// A toggle drawn as a switch.
+/// How wide a [`switch`] is, for the settings row it sits in.
+pub const SWITCH_WIDTH: f32 = 40.0;
+
 pub fn switch(ui: &mut Ui, palette: &Palette, label: &str, on: &mut bool) -> egui::Response {
-    let size = vec2(40.0, 22.0);
+    let size = vec2(SWITCH_WIDTH, 22.0);
     let (rect, mut response) = ui.allocate_exact_size(size, Sense::click());
     if response.clicked() {
         *on = !*on;
@@ -4534,7 +4537,13 @@ pub fn setting_row_sized(
     control_width: f32,
     control: impl FnOnce(&mut Ui),
 ) {
-    let reserved = (control_width + 16.0).max(SETTING_CONTROL_WIDTH);
+    // A phone has no room to spare: a control of known width, such as a
+    // switch, takes only that beside the text, as Spotify's settings do.
+    let reserved = if super::phone::enabled() && control_width > 0.0 {
+        control_width + 16.0
+    } else {
+        (control_width + 16.0).max(SETTING_CONTROL_WIDTH)
+    };
     let text = |ui: &mut Ui| {
         theme::text(ui, label, theme::medium(14.0), palette.text);
         if !description.is_empty() {

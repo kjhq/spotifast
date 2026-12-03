@@ -3006,6 +3006,60 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    /// A setting's switch sits beside its title at the right edge, as in
+    /// Spotify's settings, not on a line of its own under the words.
+    #[cfg(feature = "demo")]
+    #[test]
+    fn settings_switches_sit_beside_their_titles() {
+        let (mut app, ctx, root) = demo_phone("phone-settings-switches");
+        ctx.enable_accesskit();
+        app.open(Page::Settings);
+        for action in std::mem::take(&mut app.actions) {
+            app.apply(action, &ctx);
+        }
+        let mut checked = Vec::new();
+        for _ in 0..30 {
+            frame(&mut app, &ctx, Vec::new());
+            let output = frame(&mut app, &ctx, Vec::new());
+            let titles = text_positions(&output);
+            let tree = output.platform_output.accesskit_update.expect("a tree");
+            for (_, node) in &tree.nodes {
+                if node.role() != egui::accesskit::Role::CheckBox {
+                    continue;
+                }
+                let (Some(label), Some(b)) = (node.label(), node.bounds()) else {
+                    continue;
+                };
+                // Audio cache's switch shares its line with the cache sizes.
+                if label == "Audio cache" {
+                    continue;
+                }
+                let Some(title) = titles.get(label) else {
+                    continue;
+                };
+                let middle = ((b.y0 + b.y1) / 2.0) as f32;
+                // A section heading of the same name sits at the page's edge,
+                // outside the card.
+                if title.x < 30.0 || !(120.0..700.0).contains(&title.y) {
+                    continue;
+                }
+                assert!(
+                    (-4.0..45.0).contains(&(middle - title.y)) && b.x0 > 300.0,
+                    "the switch for {label} is not beside its title: {b:?} vs {title:?}"
+                );
+                checked.push(label.to_string());
+            }
+            swipe(&mut app, &ctx, egui::pos2(206.0, 650.0), 300.0);
+        }
+        for label in ["Gapless playback", "Colour from album art"] {
+            assert!(
+                checked.iter().any(|seen| seen == label),
+                "never checked {label}: {checked:?}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     /// Settings fits the phone's width from top to bottom: the equalizer's
     /// sliders ran past the edge and widened every section below them, and
     /// settings only a desktop has (tray, mini player window, MilkDrop,
@@ -3055,9 +3109,16 @@ mod tests {
         }
         assert!(seen.contains("About"), "never reached the end: {seen:?}");
         assert!(wide.is_empty(), "past the right edge: {wide:?}");
+        let paths: Vec<_> = seen
+            .iter()
+            .filter(|words| words.contains(root.to_str().expect("a path")))
+            .collect();
+        assert!(paths.is_empty(), "app folders shown on a phone: {paths:?}");
         for desktop_only in [
             "Spotify Soloist",
             "Tray icon",
+            "Custom title bar",
+            "Middle-click autoscroll",
             "Mini player",
             "MilkDrop",
             "Updates",
