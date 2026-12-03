@@ -8303,7 +8303,24 @@ impl App {
             && !query.is_empty()
             && let Some(catalogue) = &self.offline_catalogue
         {
-            let result = Ok(offline_search(catalogue, &query));
+            let mut found = offline_search(catalogue, &query);
+            // A Browse tile searches its category's name. The sample
+            // playlists stand in for the category's, a different turn of
+            // them for each tile, as Spotify fills a category page.
+            let tile = self.search.categories.get().and_then(|categories| {
+                categories
+                    .iter()
+                    .position(|category| category.name.eq_ignore_ascii_case(&query))
+            });
+            if let (Some(tile), Some(playlists)) = (tile, catalogue.playlists.as_ref())
+                && !playlists.items.is_empty()
+            {
+                let mut items = playlists.items.clone();
+                let turn = tile % items.len();
+                items.rotate_left(turn);
+                found.playlists = Some(crate::api::models::Page::whole(items));
+            }
+            let result = Ok(found);
             let serial = self.search.serial;
             self.handle_api(ApiResponse::Search {
                 query,

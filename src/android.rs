@@ -72,6 +72,11 @@ fn run(android: AndroidApp) -> eframe::Result<()> {
     if demo {
         crate::demo::populate(&mut app);
         crate::demo::fill_pages(&mut app);
+        // Search opens on its tiles, as on a fresh install, not on the
+        // search the desktop screenshots start from.
+        app.search.query.clear();
+        app.search.committed.clear();
+        app.search.results = crate::model::Loadable::NotLoaded;
     }
     let keyboard = android.clone();
     let native = eframe::NativeOptions {

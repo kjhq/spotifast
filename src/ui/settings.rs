@@ -1787,10 +1787,18 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             ui,
             &palette,
             &pgettext(locale, "proxy", "Mode"),
-            &gettext(
-                locale,
-                "Off ignores environment variables. System uses them, and the OS proxy on macOS and Windows.",
-            ),
+            &if super::phone::enabled() {
+                // A phone has no proxy variables or desktop proxy to follow.
+                gettext(
+                    locale,
+                    "Off and System connect directly. HTTP and SOCKS5 go through the proxy set below.",
+                )
+            } else {
+                gettext(
+                    locale,
+                    "Off ignores environment variables. System uses them, and the OS proxy on macOS and Windows.",
+                )
+            },
             |_| {},
         );
         // The row's control slot is right-to-left and too narrow for four
@@ -1854,6 +1862,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 &palette,
                 &match app.settings.proxy_mode {
                     ProxyMode::Off => gettext(locale, "Not using a proxy."),
+                    ProxyMode::System if super::phone::enabled() => {
+                        gettext(locale, "Not using a proxy.")
+                    }
                     ProxyMode::System => gettext(locale, "Using the system proxy."),
                     ProxyMode::Http | ProxyMode::Socks => "".into(),
                 },

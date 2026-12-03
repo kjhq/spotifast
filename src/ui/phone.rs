@@ -3091,6 +3091,18 @@ mod tests {
             shown.contains_key(song.as_str()),
             "{song} not shown: {shown:?}"
         );
+        // A Browse tile searches its category's name and finds playlists.
+        let tile = app.search.categories.get().expect("demo tiles")[5]
+            .name
+            .clone();
+        search(&mut app, &tile);
+        assert!(
+            app.search.results.get().is_some_and(|results| results
+                .playlists
+                .as_ref()
+                .is_some_and(|page| !page.items.is_empty())),
+            "the {tile} tile found no playlists"
+        );
         let shown = search(&mut app, "zzqx nothing");
         assert!(
             matches!(&app.search.results, Loadable::Loaded(results) if results.is_empty()),
@@ -3600,6 +3612,18 @@ mod tests {
             .filter(|words| words.contains(root.to_str().expect("a path")))
             .collect();
         assert!(paths.is_empty(), "app folders shown on a phone: {paths:?}");
+        let computer_words: Vec<_> = seen
+            .iter()
+            .filter(|words| {
+                ["macOS", "Windows", "Linux", "environment variable"]
+                    .iter()
+                    .any(|computer| words.contains(computer))
+            })
+            .collect();
+        assert!(
+            computer_words.is_empty(),
+            "a computer's words on a phone: {computer_words:?}"
+        );
         for desktop_only in [
             "Spotify Soloist",
             "Tray icon",
