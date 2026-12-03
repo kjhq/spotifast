@@ -2126,10 +2126,114 @@ pub(crate) fn track_row_response(
             .map(|number| number.saturating_sub(1))
             .unwrap_or(row.index),
     ));
-    ui.scope_builder(UiBuilder::new().id(id), |ui| {
-        track_row_contents(ui, app, row)
-    })
-    .inner
+    if !super::phone::enabled() {
+        return ui
+            .scope_builder(UiBuilder::new().id(id), |ui| {
+                track_row_contents(ui, app, row)
+            })
+            .inner;
+    }
+    // On the phone a swipe to the right queues the song, as in Spotify's
+    // app: the row slides off a green strip that says so.
+    let uri = row.item.uri().to_string();
+    let label = row.item.name().to_string();
+    let queueable = row.item.is_track() && app.can_queue(&uri);
+    let behind = ui.painter().add(egui::Shape::Noop);
+    let start = ui.painter().add(egui::Shape::Noop);
+    let (response, pick) = ui
+        .scope_builder(UiBuilder::new().id(id), |ui| {
+            track_row_contents(ui, app, row)
+        })
+        .inner;
+    if !queueable {
+        return (response, pick);
+    }
+    let end = ui.painter().add(egui::Shape::Noop);
+    let slide = row_swipe(ui, response.rect, id);
+    match slide {
+        RowSwipe::Moving(slide) if slide > 0.0 => {
+            let rect = response.rect;
+            let strip = Rect::from_min_max(rect.min, pos2(rect.left() + slide, rect.bottom()));
+            let ready = slide >= QUEUE_SWIPE;
+            let fill = if ready {
+                app.palette.accent
+            } else {
+                app.palette.surface_hover
+            };
+            ui.painter()
+                .set(behind, egui::Shape::rect_filled(strip, 0.0, fill));
+            // The icon once the strip has room for it.
+            if slide >= 56.0 {
+                let icon = Rect::from_center_size(
+                    pos2(rect.left() + 28.0, rect.center().y),
+                    vec2(22.0, 22.0),
+                );
+                let tint = if ready {
+                    app.palette.on_accent
+                } else {
+                    app.palette.text
+                };
+                theme::paint_icon(ui, Icon::ListEnd, icon, 22.0, tint);
+            }
+            ui.ctx().graphics_mut(|graphics| {
+                graphics.entry(ui.layer_id()).transform_range(
+                    start,
+                    end,
+                    egui::emath::TSTransform::from_translation(vec2(slide, 0.0)),
+                );
+            });
+        }
+        RowSwipe::Released(slide) if slide >= QUEUE_SWIPE => {
+            app.actions.push(Action::AddToQueue { uri, label });
+        }
+        _ => {}
+    }
+    (response, pick)
+}
+
+/// How far right a song row must be swiped to queue it, in points.
+const QUEUE_SWIPE: f32 = 96.0;
+
+/// A sideways swipe on one row, this frame.
+enum RowSwipe {
+    None,
+    /// The finger is down and has moved this far sideways.
+    Moving(f32),
+    /// The finger lifted this far along.
+    Released(f32),
+}
+
+/// Follows a sideways swipe that started on `rect`, keeping how far it has
+/// gone under `id` between frames.
+fn row_swipe(ui: &Ui, rect: Rect, id: egui::Id) -> RowSwipe {
+    let key = id.with("swipe");
+    let (origin, at, down) = ui.input(|input| {
+        (
+            input.pointer.press_origin(),
+            input.pointer.latest_pos(),
+            input.pointer.primary_down(),
+        )
+    });
+    let mine = origin.is_some_and(|origin| {
+        rect.contains(origin)
+            && ui
+                .ctx()
+                .layer_id_at(origin)
+                .is_none_or(|layer| layer == ui.layer_id())
+    });
+    if down
+        && mine
+        && super::touch::axis(ui.ctx()) == Some(super::touch::Axis::Horizontal)
+        && let (Some(origin), Some(at)) = (origin, at)
+    {
+        let slide = (at.x - origin.x).clamp(0.0, rect.width() * 0.6);
+        ui.ctx().data_mut(|data| data.insert_temp(key, slide));
+        return RowSwipe::Moving(slide);
+    }
+    match ui.ctx().data_mut(|data| data.remove_temp::<f32>(key)) {
+        Some(slide) if !down => RowSwipe::Released(slide),
+        _ => RowSwipe::None,
+    }
 }
 
 fn track_row_contents(

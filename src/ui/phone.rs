@@ -3716,6 +3716,72 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    /// A swipe to the right on a song queues it, as in Spotify's app; a
+    /// swipe left, a short one or a scroll does not.
+    #[cfg(feature = "demo")]
+    #[test]
+    fn a_swipe_right_on_a_song_queues_it() {
+        let (mut app, ctx, root) = demo_phone("phone-row-swipe");
+        ctx.enable_accesskit();
+        app.open(Page::Playlist("pl1".into()));
+        for action in std::mem::take(&mut app.actions) {
+            app.apply(action, &ctx);
+        }
+        for _ in 0..4 {
+            frame(&mut app, &ctx, Vec::new());
+        }
+        let output = frame(&mut app, &ctx, Vec::new());
+        let tree = output.platform_output.accesskit_update.expect("a tree");
+        let (song, row) = tree
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| {
+                let label = node.label()?;
+                let b = node.bounds()?;
+                (label.starts_with("Play ") && b.x1 - b.x0 > 300.0 && b.y0 > 300.0 && b.y1 < 700.0)
+                    .then(|| {
+                        (
+                            label.to_owned(),
+                            egui::pos2(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32),
+                        )
+                    })
+            })
+            .min_by(|a, b| a.1.y.total_cmp(&b.1.y))
+            .expect("a song row");
+        let from = egui::pos2(60.0, row.y);
+        type Wanted = fn(&Action) -> bool;
+        let cases: [(egui::Vec2, Wanted, &str); 4] = [
+            (
+                vec2(180.0, 4.0),
+                |a| matches!(a, Action::AddToQueue { .. }),
+                "right",
+            ),
+            (vec2(-180.0, 0.0), |_| false, "left"),
+            (vec2(40.0, 0.0), |_| false, "a short one"),
+            (vec2(0.0, -160.0), |_| false, "a scroll"),
+        ];
+        for (by, wanted, name) in cases {
+            app.actions.clear();
+            drag(&mut app, &ctx, from, by);
+            frame(&mut app, &ctx, Vec::new());
+            let queued = app
+                .actions
+                .iter()
+                .filter(|a| matches!(a, Action::AddToQueue { .. }))
+                .count();
+            if name == "right" {
+                assert!(app.actions.iter().any(wanted), "{song}: {:?}", app.actions);
+                assert_eq!(queued, 1, "{:?}", app.actions);
+            } else {
+                assert_eq!(queued, 0, "{name} queued {song}: {:?}", app.actions);
+            }
+            for _ in 0..30 {
+                frame(&mut app, &ctx, Vec::new());
+            }
+        }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     /// The queue opened from the player goes back to the player, as
     /// Spotify's does; opened another way, back is the page before.
     #[cfg(feature = "demo")]
