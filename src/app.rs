@@ -14234,46 +14234,7 @@ impl App {
                 known.insert(uri, item.clone());
             }
         }
-        songs
-            .iter()
-            .map(|(uri, label)| match known.get(uri.as_str()) {
-                Some(item) => item.clone(),
-                None => {
-                    let item = self.optimistic_queue_item(uri, label);
-                    known.insert(uri, item.clone());
-                    item
-                }
-            })
-            .collect()
-    }
-
-    /// Queue row built from cached details or a temporary label.
-    fn optimistic_queue_item(&self, uri: &str, label: &str) -> PlayableItem {
-        let cached = util::uri_id(uri)
-            .and_then(|id| self.track_cache.get(id))
-            .cloned();
-        if let Some(track) = cached {
-            return PlayableItem::Track(track);
-        }
-        if let Some(item) = self.queue.get().and_then(|queue| {
-            queue
-                .currently_playing
-                .iter()
-                .chain(&queue.queue)
-                .find(|item| item.uri() == uri)
-        }) {
-            return item.clone();
-        }
-        if let Some(item) = self
-            .playlist_pages
-            .values()
-            .flat_map(|page| &page.items.items)
-            .filter_map(PlaylistItem::playable)
-            .find(|item| item.uri() == uri)
-        {
-            return item.clone();
-        }
-        let known = self
+        let tracks = self
             .album_pages
             .values()
             .flat_map(|page| &page.tracks.items)
@@ -14284,16 +14245,37 @@ impl App {
                     .get()
                     .into_iter()
                     .flat_map(|results| results.tracks.iter().flat_map(|page| &page.items)),
-            )
-            .find(|track| track.uri == uri);
-        if let Some(track) = known {
-            return PlayableItem::Track(track.clone());
+            );
+        for track in tracks {
+            if wanted.is_empty() {
+                break;
+            }
+            if let Some(uri) = wanted.take(track.uri.as_str()) {
+                known.insert(uri, PlayableItem::Track(track.clone()));
+            }
         }
-        PlayableItem::Track(crate::api::models::Track {
-            uri: uri.to_string(),
-            name: label.to_string(),
-            ..Default::default()
-        })
+        songs
+            .iter()
+            .map(|(uri, label)| {
+                let cached = util::uri_id(uri).and_then(|id| self.track_cache.get(id));
+                if let Some(track) = cached {
+                    return PlayableItem::Track(track.clone());
+                }
+                let named = || {
+                    PlayableItem::Track(crate::api::models::Track {
+                        uri: uri.clone(),
+                        name: label.clone(),
+                        ..Default::default()
+                    })
+                };
+                known.entry(uri).or_insert_with(named).clone()
+            })
+            .collect()
+    }
+
+    fn optimistic_queue_item(&self, uri: &str, label: &str) -> PlayableItem {
+        self.optimistic_queue_items(&[(uri.to_string(), label.to_string())])
+            .remove(0)
     }
 
     fn expire_pending_queue_adds(&mut self) {
@@ -26964,6 +26946,53 @@ mod tests {
                 "pending addition must still name the song at its own index"
             );
         }
+    }
+
+    /// Queued songs show the details held anywhere, and otherwise the label
+    /// they came with, the first one when a song repeats.
+    #[test]
+    fn queued_songs_show_the_details_held_anywhere() {
+        let track = |id: &str| Track {
+            uri: format!("spotify:track:{id}"),
+            name: format!("held {id}"),
+            ..Default::default()
+        };
+        let mut app = headless_app();
+        app.track_cache.insert("cached".into(), track("cached"));
+        app.queue = Loadable::Loaded(crate::api::models::Queue {
+            currently_playing: None,
+            queue: vec![PlayableItem::Track(track("queued"))],
+        });
+        app.library.liked.items = vec![SavedTrack {
+            added_at: None,
+            track: track("liked"),
+        }];
+        let mut page = AlbumPage::default();
+        page.tracks.items = vec![track("album")];
+        app.album_pages.insert("album".into(), page);
+        let songs: Vec<(String, String)> = [
+            ("liked", "x"),
+            ("new", "first"),
+            ("cached", "x"),
+            ("album", "x"),
+            ("queued", "x"),
+            ("new", "second"),
+        ]
+        .map(|(id, label)| (format!("spotify:track:{id}"), label.to_string()))
+        .into();
+        let shown = app.optimistic_queue_items(&songs);
+        let names: Vec<&str> = shown.iter().map(PlayableItem::name).collect();
+        assert_eq!(
+            names,
+            [
+                "held liked",
+                "first",
+                "held cached",
+                "held album",
+                "held queued",
+                "first"
+            ]
+        );
     }
 
     /// Songs dropped together land in order at their place, and every pending
