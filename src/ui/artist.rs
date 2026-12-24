@@ -66,8 +66,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, id: &str) {
                                     thin: app.settings.tracklist_compact,
                                     shift: 0.0,
                                     picked: false,
-                                    picked_songs: &[],
-                                    picked_positions: &[],
+                                    selection: None,
                                     position: None,
                                 },
                             );

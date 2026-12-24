@@ -5032,8 +5032,7 @@ mod tests {
                                 thin: false,
                                 shift: 0.0,
                                 picked: false,
-                                picked_songs: &[],
-                                picked_positions: &[],
+                                selection: None,
                                 position: None,
                             },
                         );
@@ -5140,8 +5139,7 @@ mod tests {
                                     thin: false,
                                     shift: 0.0,
                                     picked: false,
-                                    picked_songs: &[],
-                                    picked_positions: &[],
+                                    selection: None,
                                     position: None,
                                 },
                             );
@@ -5263,8 +5261,7 @@ mod tests {
                                 thin: false,
                                 shift: 0.0,
                                 picked: false,
-                                picked_songs: &[],
-                                picked_positions: &[],
+                                selection: None,
                                 position: None,
                             },
                         );
@@ -6790,8 +6787,7 @@ mod tests {
                         thin: true,
                         shift: 0.0,
                         picked: false,
-                        picked_songs: &[],
-                        picked_positions: &[],
+                        selection: None,
                         position: None,
                     },
                 );
