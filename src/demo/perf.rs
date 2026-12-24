@@ -272,14 +272,19 @@ fn bulk_edits() {
     });
     timed("edit: paste 10000 copied songs", 1, || {
         let (ctx, mut app) = big_app("paste");
-        app.apply(
-            Action::CopySongs(
-                (0..SONGS)
-                    .map(|index| PlayableItem::Track(track(index)))
-                    .collect(),
-            ),
-            &ctx,
+        // An empty playlist, since songs it already holds open a question
+        // in place of being added.
+        let empty = &mut app.playlist_pages.get_mut("pl3").unwrap().items;
+        *empty = PagedList::default();
+        empty.absorb(0, page(Vec::new()));
+        let songs: Vec<_> = (0..SONGS)
+            .map(|index| PlayableItem::Track(track(index)))
+            .collect();
+        assert_eq!(
+            app.local_playlist_duplicates("pl3", &songs),
+            Some(Vec::new())
         );
+        app.apply(Action::CopySongs(songs), &ctx);
         let text = uris(1).join("\n");
         let action = Action::PasteSongs {
             playlist_id: "pl3".into(),
@@ -326,12 +331,27 @@ fn single_steps() {
             );
         });
     }
-    first("open a playlist cold", &mut |_, app, _| {
-        app.table_rows.clear();
-        app.open(Page::Playlist("pl3".into()));
-    });
+    // A fresh app each time: rows, their order and the page are all kept
+    // once a playlist has been shown.
+    let opened = (0..5)
+        .map(|_| {
+            let (ctx, mut app) = big_app("steps");
+            app.open(Page::LikedSongs);
+            for _ in 0..5 {
+                frame(&ctx, &mut app, vec![]);
+            }
+            let started = Instant::now();
+            app.open(Page::Playlist("pl3".into()));
+            frame(&ctx, &mut app, vec![]);
+            started.elapsed()
+        })
+        .collect();
+    report("step: open a playlist cold", opened);
     first("like one song", &mut |ctx, app, turn| {
-        app.apply(Action::ToggleSaved(track(turn * 7).uri), ctx);
+        // The demo account has saved some of the first 40 songs already.
+        let uri = track(40 + turn).uri;
+        assert_ne!(app.is_saved(&uri), Some(true));
+        app.apply(Action::ToggleSaved(uri), ctx);
     });
     first("go home and back", &mut |_, app, turn| {
         app.open(if turn % 2 == 0 {
