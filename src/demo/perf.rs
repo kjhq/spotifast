@@ -257,6 +257,15 @@ fn bulk_edits() {
             .collect();
         (ctx, app, Action::QueueMany { songs })
     });
+    timed("edit: queue 10000 liked songs", 1, || {
+        // Liked Songs alone holds their details.
+        let (ctx, mut app) = big_app("queue-liked");
+        app.playlist_pages.clear();
+        let songs = (0..SONGS)
+            .map(|index| (track(index).uri, "x".into()))
+            .collect();
+        (ctx, app, Action::QueueMany { songs })
+    });
     timed("edit: play 10000 songs next", 1, || {
         let (ctx, mut app) = big_app("play-next");
         app.local.track = Some(crate::player::LocalTrack {
