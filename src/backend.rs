@@ -798,6 +798,16 @@ fn snapshots_settled(
     settled
 }
 
+/// Removes every account's snapshots, after the writes queued before it. It
+/// returns once the removal was tried: nothing records that one is still owed,
+/// so signing out must not move on with it only in memory.
+async fn purge_snapshots(jobs: &mpsc::UnboundedSender<SnapshotJob>, dirs: [std::path::PathBuf; 3]) {
+    let _ = jobs.send(SnapshotJob::Purge(dirs));
+    if snapshots_settled(jobs).await.is_err() {
+        log::warn!("unable to remove the account snapshots: writer unavailable");
+    }
+}
+
 /// Work for the playlist cache writer, done in the order it was queued.
 enum PlaylistCacheJob {
     Write(PlaylistCacheWrite),
@@ -2715,11 +2725,11 @@ impl Worker {
                         self.emit(Event::Error("Could not remove Soloist pairing data. Check the application state directory's permissions.".into()));
                     }
                     // The account caches go in command order, so nothing a
-                    // sign-in after this stores goes with them: the
-                    // snapshots and the playlist pages each queue behind
-                    // what is still being written and ahead of the next
-                    // account's.
-                    let _ = snapshots.send(SnapshotJob::Purge(self.dirs.account_snapshot_dirs()));
+                    // sign-in after this stores goes with them. The
+                    // snapshots are gone before the next command. The
+                    // playlist pages queue behind a page still being
+                    // written and ahead of the next account's.
+                    purge_snapshots(&snapshots, self.dirs.account_snapshot_dirs()).await;
                     let purge = PlaylistCacheJob::Purge(self.dirs.playlist_cache_dir());
                     if cache_writes.send(purge).await.is_err() {
                         log::warn!("unable to remove the playlist caches: writer unavailable");
@@ -8349,6 +8359,40 @@ mod authorization_tests {
     /// The account caches go in command order: an account that signs in
     /// right after a sign-out keeps what it stores, even while a page of
     /// the previous account still holds the removal of the pages back.
+    #[tokio::test]
+    async fn purging_snapshots_waits_until_they_are_gone() {
+        let root = std::env::temp_dir().join(format!(
+            "spotifast-snapshot-purge-{}-{}",
+            std::process::id(),
+            rand::random::<u64>()
+        ));
+        let dirs = ["library", "home", "liked"].map(|name| root.join(name));
+        let (jobs, receiver) = mpsc::unbounded_channel();
+        let writer = tokio::spawn(store_snapshots(receiver));
+        let store = |account: &str| {
+            let path = dirs[0].join(format!("{account}.json"));
+            let cache = crate::account_cache::Cache::new(account.to_owned(), Vec::new());
+            let _ = jobs.send(SnapshotJob::Library(path.clone(), cache));
+            path
+        };
+        for account in 0..20 {
+            store(&format!("old-{account}"));
+        }
+        for dir in &dirs[1..] {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::write(dir.join("old.json"), b"{}").unwrap();
+        }
+        // The removal is done when this returns, not only queued.
+        purge_snapshots(&jobs, dirs.clone()).await;
+        assert!(dirs.iter().all(|dir| !dir.exists()));
+
+        let next = store("next");
+        drop(jobs);
+        writer.await.unwrap();
+        assert!(next.exists());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     #[test]
     fn a_sign_in_right_after_sign_out_keeps_its_caches() {
         let (runtime, mut worker, events) = worker("sign-out-then-sign-in");
