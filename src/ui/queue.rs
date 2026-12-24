@@ -428,8 +428,7 @@ fn contents(app: &mut App, ui: &mut egui::Ui, compact: bool) {
                 thin: false,
                 shift: 0.0,
                 picked: false,
-                picked_songs: &[],
-                picked_positions: &[],
+                selection: None,
                 position: None,
             },
         );
@@ -692,8 +691,7 @@ fn recents_contents(app: &mut App, ui: &mut egui::Ui) {
                 thin: false,
                 shift: 0.0,
                 picked: false,
-                picked_songs: &[],
-                picked_positions: &[],
+                selection: None,
                 position: None,
             },
         );
@@ -773,8 +771,7 @@ fn queue_row(app: &mut App, ui: &mut egui::Ui, index: usize, compact: bool, shif
             thin: false,
             shift,
             picked: false,
-            picked_songs: &[],
-            picked_positions: &[],
+            selection: None,
             position: None,
         },
     );
