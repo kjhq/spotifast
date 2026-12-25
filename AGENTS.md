@@ -197,6 +197,11 @@ mise or mbx.
 - Never put build output or large scratch files in `/tmp`. It is a small
   in-memory filesystem with a per-user quota, and filling it breaks every
   shell on the machine.
+- Run Rust tests through `.github/scripts/with-test-tmp.sh`, for example
+  `.github/scripts/with-test-tmp.sh cargo test --locked --all-targets`. One
+  run leaves hundreds of folders in the temporary directory, and the script
+  deletes them. Do not point `TMPDIR` at a folder inside the checkout: a long
+  path breaks the single-instance tests, which put a Unix socket in it.
 - Delete one-off QA, packaging, and release-validation directories (under
   `.cache/` or `~/.cache/`) once their result is recorded.
 
